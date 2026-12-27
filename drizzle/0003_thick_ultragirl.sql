@@ -1,0 +1,1 @@
+ALTER TABLE `track` ADD `locked` integer DEFAULT false NOT NULL;

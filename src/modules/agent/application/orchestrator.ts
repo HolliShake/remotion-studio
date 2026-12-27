@@ -1,0 +1,212 @@
+import {
+  AGENT_SYSTEM_PROMPT,
+  MAX_AGENT_TURNS,
+  MAX_REPAIR_ATTEMPTS,
+  ITEM_ENTRY_FILE,
+} from '../domain/agent';
+import type {
+  AgentRuntime,
+  SceneContextLoader,
+  StillRenderer,
+  TypeChecker,
+  AgentStreamEvent,
+} from './ports';
+import { buildAgentTools, buildUserPrompt } from './tools';
+import type { FileWorkspace } from '@/modules/projects/application/ports';
+import type { TimelineService } from '@/modules/timeline/application/ports';
+import { TrackItem } from '@/modules/timeline/domain/track-item';
+import { JobCancelledError } from '@/server/jobs/cancelled';
+import { env } from '@/env';
+
+export type JobEmit = (data: { type: string } & Record<string, unknown>) => Promise<void>;
+
+export interface GenerationJobContext {
+  jobId: string;
+  itemId: string;
+  projectId: string;
+  signal: AbortSignal;
+  isCancelled(): Promise<boolean>;
+  emit: JobEmit;
+}
+
+export interface OrchestratorDeps {
+  contextLoader: SceneContextLoader;
+  workspace: FileWorkspace;
+  typeChecker: TypeChecker;
+  stillRenderer: StillRenderer;
+  timeline: TimelineService;
+  /** Saves the item state without an actor; ownership is rechecked here. */
+  saveItemState: (item: TrackItem['snapshot']) => Promise<void>;
+  /** Creates the runtime for the project owner (their Copilot connection). */
+  createAgentRuntime: (userId: string) => AgentRuntime | Promise<AgentRuntime>;
+}
+
+const assertNotCancelled = async (ctx: GenerationJobContext): Promise<void> => {
+  if (ctx.signal.aborted || (await ctx.isCancelled())) {
+    throw new JobCancelledError();
+  }
+};
+
+export const storageWriteFailure = (error: unknown): Error | null => {
+  if (!error || typeof error !== 'object') return null;
+  const systemError = error as NodeJS.ErrnoException;
+  if (systemError.code === 'EDQUOT' || systemError.errno === -122) {
+    return new Error(
+      'Still validation could not write because the filesystem quota was exceeded. Free workspace/cache storage, then retry.',
+      { cause: error },
+    );
+  }
+  if (systemError.code === 'ENOSPC' || systemError.errno === -28) {
+    return new Error(
+      'Still validation could not write because the filesystem is out of space. Free storage, then retry.',
+      { cause: error },
+    );
+  }
+  return null;
+};
+
+/**
+ * One writing job per item: build context, run the model loop with safe
+ * tools, typecheck and render a still, repair up to 3 times, then compile
+ * the timeline, commit to the project's git repository and mark the item
+ * ready. On failure the last commit is restored.
+ */
+export const runAgentGenerationJob =
+  (deps: OrchestratorDeps) =>
+  async (ctx: GenerationJobContext): Promise<void> => {
+    const context = await deps.contextLoader.loadByItem(ctx.itemId);
+    // Worker jobs recheck ownership when the job runs, not only when queued.
+    if (!context || context.projectId !== ctx.projectId) {
+      throw new Error('The track item no longer exists in this project.');
+    }
+
+    await assertNotCancelled(ctx);
+    const runtime = await deps.createAgentRuntime(context.userId);
+    await ctx.emit({ type: 'status', status: 'running', runtime: runtime.name });
+
+    const tools = buildAgentTools({
+      workspace: deps.workspace,
+      typeChecker: deps.typeChecker,
+      stillRenderer: deps.stillRenderer,
+      context,
+    });
+
+    const forwardEvent = async (event: AgentStreamEvent): Promise<void> => {
+      if (event.type === 'status') {
+        await ctx.emit({ type: 'agent-message', message: event.message });
+      } else {
+        await ctx.emit({
+          type: 'agent-tool',
+          tool: event.tool,
+          input: event.input === undefined ? null : JSON.stringify(event.input)?.slice(0, 400),
+          error: event.error,
+        });
+      }
+    };
+
+    let userPrompt = buildUserPrompt(context);
+    let attempt = 0;
+    let typecheckOk = false;
+    let lastError = '';
+
+    while (attempt < MAX_REPAIR_ATTEMPTS && !typecheckOk) {
+      attempt += 1;
+      await assertNotCancelled(ctx);
+      await ctx.emit({ type: 'repair-attempt', attempt, max: MAX_REPAIR_ATTEMPTS });
+
+      try {
+        for await (const event of runtime.run(
+          {
+            systemPrompt: AGENT_SYSTEM_PROMPT,
+            userPrompt,
+            prompt: context.item.prompt ?? '',
+            tools,
+            maxTurns: MAX_AGENT_TURNS,
+          },
+          ctx.signal,
+        )) {
+          await forwardEvent(event);
+        }
+      } catch (error) {
+        if (error instanceof JobCancelledError) throw error;
+        lastError = error instanceof Error ? error.message : String(error);
+        await ctx.emit({ type: 'agent-error', attempt, error: lastError });
+        if (ctx.signal.aborted) throw new JobCancelledError();
+        userPrompt = repairPrompt(userPrompt, `The model loop failed: ${lastError}`);
+        continue;
+      }
+
+      await assertNotCancelled(ctx);
+      const typecheck = await deps.typeChecker.checkScene(
+        context.projectAbsPath,
+        context.scene.slug,
+      );
+      await ctx.emit({
+        type: 'typecheck',
+        ok: typecheck.ok,
+        errors: typecheck.errors.slice(0, 25),
+      });
+
+      if (typecheck.ok) {
+        if (!env.SCENE_STILL_VALIDATION) {
+          // Deployments without a headless browser validate by typecheck only.
+          typecheckOk = true;
+        } else {
+          // Render a still: a broken scene cannot become ready.
+          try {
+            await deps.stillRenderer.renderStill({
+              projectAbsPath: context.projectAbsPath,
+              sceneSlug: context.scene.slug,
+              sceneId: context.scene.id,
+              frame: Math.floor(context.item.startFrame + context.item.durationInFrames / 2),
+            });
+            typecheckOk = true;
+          } catch (error) {
+            const writeFailure = storageWriteFailure(error);
+            lastError = writeFailure?.message ?? (error instanceof Error ? error.message : String(error));
+            if (writeFailure) {
+              await ctx.emit({
+                type: 'validation-warning',
+                message: 'Typecheck passed; still-render validation was skipped because storage is limited.',
+                error: lastError,
+              });
+              typecheckOk = true;
+              break;
+            }
+            await ctx.emit({ type: 'still-error', attempt, error: lastError });
+            userPrompt = repairPrompt(
+              userPrompt,
+              `The scene fails to render: ${lastError}. Fix the item component (${ITEM_ENTRY_FILE}).`,
+            );
+          }
+        }
+      } else {
+        lastError = typecheck.errors
+          .map((e) => `${e.file}:${e.line} ${e.message}`)
+          .slice(0, 25)
+          .join('\n');
+        userPrompt = repairPrompt(
+          userPrompt,
+          `The scene does not compile:\n${lastError}\nFix src/items/${context.item.id}/${ITEM_ENTRY_FILE}.`,
+        );
+      }
+    }
+
+    if (!typecheckOk) {
+      // On failure, restore the last commit.
+      await deps.workspace.restoreLastSnapshot(context.projectAbsPath);
+      await deps.saveItemState(TrackItem.from(context.item).markFailed().snapshot);
+      throw new Error(`Generation failed after ${MAX_REPAIR_ATTEMPTS} attempts: ${lastError}`);
+    }
+
+    await deps.timeline.compile(context.scene.id);
+    await deps.workspace.commitSnapshot(
+      context.projectAbsPath,
+      `agent: item ${context.item.id} generated by ${runtime.name}`,
+    );
+    await deps.saveItemState(TrackItem.from(context.item).markReady().snapshot);
+    await ctx.emit({ type: 'status', status: 'succeeded' });
+  };
+
+const repairPrompt = (previous: string, feedback: string): string =>
+  `${previous}\n\n---\nPrevious attempt review:\n${feedback}`;

@@ -1,0 +1,41 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1798330337700,
+      "tag": "0000_omniscient_captain_america",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1798334100112,
+      "tag": "0001_brainy_thunderbird",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1798335462229,
+      "tag": "0002_sour_makkari",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1798337061513,
+      "tag": "0003_thick_ultragirl",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1798337968516,
+      "tag": "0004_same_norrin_radd",
+      "breakpoints": true
+    }
+  ]
+}

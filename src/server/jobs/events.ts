@@ -1,0 +1,96 @@
+import { and, asc, desc, eq, gt } from 'drizzle-orm';
+import { job, jobEvent, type JobStatus } from '@/server/db/schema';
+import type { Db } from '@/server/db/db';
+
+export type JobEventData = { type: string } & Record<string, unknown>;
+
+export interface JobEventRow {
+  seq: number;
+  jobId: string;
+  data: JobEventData;
+  createdAt: Date;
+}
+
+export interface ProjectJobEventRow extends JobEventRow {
+  kind: string;
+  payload: Record<string, unknown>;
+}
+
+export interface JobEventStore {
+  append(jobId: string, data: JobEventData): Promise<void>;
+  /** Events after `afterSeq`, ordered; used by SSE with Last-Event-ID. */
+  readAfter(jobId: string, afterSeq: number): Promise<JobEventRow[]>;
+  /** Events across a project, ordered by global sequence for one resumable SSE stream. */
+  readProjectAfter(
+    projectId: string,
+    afterSeq: number,
+    limit?: number,
+  ): Promise<ProjectJobEventRow[]>;
+  setStatus(jobId: string, status: JobStatus, error?: string): Promise<void>;
+  getStatus(jobId: string): Promise<JobStatus | undefined>;
+  isCancelled(jobId: string): Promise<boolean>;
+}
+
+export const createJobEventStore = (db: Db): JobEventStore => ({
+  append: async (jobId, data) => {
+    await db.insert(jobEvent).values({ jobId, data });
+  },
+  readAfter: async (jobId, afterSeq) => {
+    const rows = await db
+      .select()
+      .from(jobEvent)
+      .where(and(eq(jobEvent.jobId, jobId), gt(jobEvent.seq, afterSeq)))
+      .orderBy(asc(jobEvent.seq));
+    return rows.map((row) => ({
+      seq: row.seq,
+      jobId: row.jobId,
+      data: row.data as JobEventData,
+      createdAt: row.createdAt,
+    }));
+  },
+  readProjectAfter: async (projectId, afterSeq, limit = 200) => {
+    const rows = await db
+      .select({
+        seq: jobEvent.seq,
+        jobId: jobEvent.jobId,
+        data: jobEvent.data,
+        createdAt: jobEvent.createdAt,
+        kind: job.kind,
+        payload: job.payload,
+      })
+      .from(jobEvent)
+      .innerJoin(job, eq(jobEvent.jobId, job.id))
+      .where(and(eq(job.projectId, projectId), gt(jobEvent.seq, afterSeq)))
+      .orderBy(asc(jobEvent.seq))
+      .limit(limit);
+    return rows.map((row) => ({
+      ...row,
+      data: row.data as JobEventData,
+      payload: (row.payload ?? {}) as Record<string, unknown>,
+    }));
+  },
+  setStatus: async (jobId, status, error) => {
+    await db
+      .update(job)
+      .set({ status, ...(error !== undefined ? { error } : {}) })
+      .where(eq(job.id, jobId));
+  },
+  getStatus: async (jobId) => {
+    const row = await db.select({ status: job.status }).from(job).where(eq(job.id, jobId)).get();
+    return row?.status;
+  },
+  isCancelled: async (jobId) => {
+    const status = await createJobEventStore(db).getStatus(jobId);
+    return status === 'cancelled';
+  },
+});
+
+export const listRecentJobs = async (db: Db, projectId: string, limit = 20) => {
+  const rows = await db
+    .select()
+    .from(job)
+    .where(eq(job.projectId, projectId))
+    .orderBy(desc(job.createdAt))
+    .limit(limit);
+  return rows;
+};

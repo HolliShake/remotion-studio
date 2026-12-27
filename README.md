@@ -1,0 +1,118 @@
+# AI Remotion Studio
+
+A local-first AI video studio built exactly on the _AI Remotion studio implementation plan_: **the database owns the timeline and the AI writes only the code for individual track items** — dragging or resizing an item never needs a model call.
+
+- **Processes:** Next.js 16.5 (App Router, strict TypeScript) + one Node worker (agent, preview, render)
+- **Video:** Remotion 4.0.551, all `remotion` / `@remotion/*` packages pinned to one exact version
+- **Agent:** GitHub Copilot SDK first, AI SDK 7 with Anthropic/OpenAI/DeepSeek/Gemini adapters, plus a deterministic local runtime — all behind one `AgentRuntime` port
+- **Database:** SQLite (`better-sqlite3`) + Drizzle, Better Auth for accounts, `liteque` for the job queue
+- **State:** TanStack Query for server data, Zustand only for UI state (playhead, zoom, selection)
+
+## Quick start
+
+```bash
+pnpm install
+cp .env.example .env          # then set BETTER_AUTH_SECRET
+pnpm dev                      # the app on http://localhost:3000
+pnpm dev:worker               # in a second terminal: agent/preview/render jobs + preview origin
+```
+
+Sign up at `/sign-up`, create a project, add a scene, add a prompt item on the timeline, write a prompt (type `@` to mention an asset), press **Generate**, watch the preview and code update. `AGENT_RUNTIME=local` (the default without keys) generates a clean animated component from the prompt through the same write-file → typecheck → compile → git-commit pipeline the model adapters use.
+
+Scripts: `pnpm typecheck`, `pnpm lint`, `pnpm test` (Vitest), `pnpm test:e2e` (Playwright), `pnpm db:generate`, `pnpm db:migrate`, `pnpm build`.
+
+## System install
+
+Use Node.js 20.19 or newer. Run the cross-platform installer from this source checkout:
+
+```sh
+node scripts/install-system.mjs
+```
+
+On macOS/Linux, run with `sudo` for a shared install under `/opt/remotionstudio` with the command in `/usr/local/bin`. Without `sudo`, it installs for the current user under `~/.local/share/remotionstudio` and adds a launcher under `~/.local/bin`. On Windows, it installs for the current user under `%LOCALAPPDATA%\Programs\RemotionStudio`, adds a command shim, and updates the user's PATH; open a new terminal afterward.
+
+The installer creates a private `.env.production` with a generated auth secret, installs dependencies, and builds the app. It defaults to `http://localhost:3210` for the studio and port `3211` for the preview server; these are separate from development port `3000`. Add optional AI or GitHub OAuth credentials to the installed `.env.production` without changing the configured URLs.
+
+Start the web app and background worker together:
+
+```bash
+remotionstudio start
+```
+
+This command runs both processes in the foreground; press **Ctrl-C** to stop them. The installer's `REMOTIONSTUDIO_USER`, `REMOTIONSTUDIO_INSTALL_DIR`, and `REMOTIONSTUDIO_BIN_DIR` environment variables can override the default user and installation paths. User projects and the database live under the install directory's `data` folder; the installer does not copy development data into the installation.
+
+## Agent configuration
+
+| `AGENT_RUNTIME`                        | Adapter                        | Credentials            |
+| -------------------------------------- | ------------------------------ | ---------------------- |
+| `copilot` (default when token present) | `@github/copilot-sdk`          | `COPILOT_GITHUB_TOKEN` |
+| `anthropic`                            | AI SDK 7 + `@ai-sdk/anthropic` | `ANTHROPIC_API_KEY`    |
+| `local` (default without keys)         | deterministic template         | none                   |
+
+Audio generation from prompts needs an OpenAI-compatible TTS endpoint (`AUDIO_TTS_BASE_URL`, `AUDIO_TTS_API_KEY`, `AUDIO_TTS_MODEL`, `AUDIO_TTS_VOICE`); without it audio jobs fail with a clear message (which provider to use is an open question from the plan).
+
+**Login-method policy (AI settings):** which models a user can run is decided by how they sign in.
+
+- _GitHub sign-in_ (`GITHUB_CLIENT_ID`/`GITHUB_CLIENT_SECRET`): connected to Copilot **automatically** — the OAuth token stored by Better Auth is verified against the Copilot runtime and every model of the subscription becomes selectable. There is no manual connect button anymore.
+- _Email & password:_ the user brings their own key for **Anthropic, OpenAI, DeepSeek or Gemini**; models are listed live with that key (never hardcoded) and the selection runs through AI SDK 7. Keys are stored AES-256-GCM encrypted, never returned to the client.
+
+A user's own connection always takes precedence over the server's `AGENT_RUNTIME`.
+
+**Project autopilot + memory.md:** every project carries a project-level prompt (set at creation or in the studio's project dialog). One agent reads it together with the project's `memory.md`, plans _every_ scene and track item in one JSON plan, creates them and queues a generation job per item — then appends what it learned to `memory.md` so the next run builds on it. Runs as a background job; also available over MCP (`autopilot_project`).
+
+**Built-in MCP server:** the whole app is exposed as MCP tools at `POST /api/mcp` (Streamable HTTP, stateless) — projects, scenes, items, generation jobs, memory and autopilot. Any MCP client (Claude Desktop, Cursor, …) connects with the personal token from AI settings: `Authorization: Bearer mcp_…`.
+
+## What is implemented
+
+- **Auth:** Better Auth (email+password, ≥10 chars), rate limiting, `ALLOW_SIGNUP` toggle that closes registration, sign-out clears client state via full navigation.
+- **Ownership (IDOR):** every query scopes through `project.userId`; scenes/tracks/items/assets/jobs are checked through their project; missing and foreign records are indistinguishable (404). A two-user security test tries every handler with the other user's IDs — in URLs and in bodies.
+- **Timeline:** `@xzdarcy/react-timeline-editor` with frame conversion, grid snap, overlap prevention, drag/resize commits on release; item components read `useVideoConfig()` so a resize rescales the animation.
+- **Built-in effects:** a catalog of every Remotion effect family — springs, eased exits, parallax, staggers, motion blur (`@remotion/motion-blur`), film grain/wobble/glitch (`@remotion/noise`), path draw-on (`@remotion/paths`), camera moves, typography reveals, vignette/letterbox/scanlines/duotone, audio fades — selectable per prompt item (≤6, validated against the catalog, changing them marks the item stale). Selected effects are injected into the writing agent's brief with usage snippets so the generated code really implements them.
+- **Audio mixer (Kdenlive-style):** every track gets a channel strip in the mixer (toolbar → sliders icon): a gain fader (0–150%, dB readout), mute and solo with proper solo semantics — when any track is soloed, every other track's audio is silenced while video keeps playing. A master strip controls the preview player's volume and mute. Track gain multiplies into every clip's volume at compile time; agent-generated items read the mixer state through an app-owned `src/audio.ts` (`useTrackVolume()`) injected via React context, and the writing agent is instructed to use it for any sound it produces.
+- **Clip waveforms:** audio uploads are decoded server-side (pure-JS `audio-decode`, ~25 peaks/s, computed for uploads and generated TTS alike) and drawn as a waveform inside the timeline item, aligned to the clip's trim window. `scripts/backfill-waveforms.ts` adds them to assets uploaded before the feature.
+- **Kdenlive-style track layout:** the timeline mirrors Kdenlive's layout, built with shadcn/ui + Tailwind — a Master row (preview volume + mute) aligned with a full `HH:MM:SS:FF` timecode ruler, green `V1/V2…` and teal `A1/A2…` track badges with per-track mute/solo/lock controls, video tracks stacked newest-first above audio tracks, and clips styled like Kdenlive: light image clips draw real thumbnail filmstrips (`/api/assets/:id/content`), video clips get a filmstrip pattern, audio clips show the green-on-teal waveform, and selection is an amber border. The playhead, drag/resize and zoom keep using the battle-tested timeline engine underneath.
+- **Track lock:** the padlock on a track header blocks every edit — item create/move/resize/delete are refused server-side with a 409, and drags are refused outright in the editor.
+- **Track transitions:** all 20 `@remotion/transitions` presentations (fade, slide, wipe, cube, flip, clock wipe, book flip, iris, dissolve, ripple, crosswarp, cross zoom, zoom blur, zoom in-out, dreamy zoom, film burn, linear blur, blur slide, push cut, swap) selectable per video track; consecutive items compile into a real `TransitionSeries`, non-adjacent items fall back to plain `<Sequence>`s.
+- **Timeline compiler:** `timeline.generated.tsx` + `Root.tsx` are generated from the database (app-owned; the agent cannot edit them). Nested scenes import the referenced scene's timeline inside a `<Sequence>`; cycles and cross-project references are rejected; fps must match.
+- **Agent orchestrator:** job queue → item `generating` → context build → model loop with the 10 safe tools → typecheck (real `tsc`, import allowlist: `remotion`, `@remotion/*`, `react`, relative files) → still render → repair loop (≤3) → compile → git commit (or restore last commit on failure) → `ready`. Cancellation via `/api/jobs/:id/cancel` is cooperative.
+- **Tools:** `list_files`, `read_file`, `search_files`, `write_file`, `edit_file`, `create_directory`, `move_path`, `delete_path`, `get_scene_context`, `typecheck_scene`, `render_still` — writes confined to `src/items/<itemId>/`, every path resolved with `realpath` and rejected outside the project (symlink escapes included).
+- **Preview:** the worker builds each scene with esbuild (import-guarded) into a bundle that mounts `@remotion/player` in a sandboxed iframe on a separate origin (`PREVIEW_PORT`), with short-lived signed URLs bound to the project and CORS headers; play/seek/frame sync via `postMessage`.
+- **Code viewer:** Preview | Code toggle, file tree (react-arborist), read-only Monaco with highlighting and copy; only `.ts`/`.tsx`/`.json` are served, through the same path guard as the agent tools.
+- **Assets:** uploads validated by magic bytes (`file-type`), audio duration probed (`music-metadata`), size cap, SVG/unknown types rejected; prompt mentions stored as `@[name](asset:<id>)` with a join table rewritten in one transaction; deleting a mentioned asset is blocked with a usage list.
+- **Rendering:** `bundle()` + `selectComposition()` + `renderMedia()` in the worker, one render at a time, progress via job events; whole-project export renders a generated composition that plays the scenes in `position` order (same fps required).
+- **SSE:** `/api/jobs/:id/events` with better-sse, resuming from `Last-Event-ID`, job → project → owner checked before streaming.
+
+## Project layout
+
+```
+src/
+  app/                    # Next.js pages and api/ route handlers (thin)
+  modules/
+    auth/ projects/ scenes/ timeline/ assets/ agent/ render/
+      domain/             # entities, value objects, rules (pure TS)
+      application/        # commands/ queries/ ports (one handler per use case)
+      infrastructure/     # Drizzle, filesystem, Copilot, Remotion adapters
+      ui/                 # components and hooks for the feature
+  shared/                 # errors, zod helpers, shadcn-style UI components
+  server/container.ts     # composition root: wires ports to adapters
+worker/index.ts           # liteque runner + preview origin
+worker/runner.ts          # job dispatch (shared with tests)
+drizzle/                  # committed migrations
+tests/                    # unit (domain), integration (pipeline), security (two-user, path traversal)
+```
+
+The database uses `studio.db`; liteque keeps its own `studio.db.queue.db` beside it (both use Drizzle migration journals, which conflict in one file — the plan's `job`/`job_event` tables stay the status/progress record the UI reads).
+
+## Security notes
+
+- Generated code is typechecked, import-restricted, previewed in a sandboxed iframe on a separate origin and committed to per-project git. **For hosting beyond your own team, run the typecheck/bundle/render steps in a container without secrets and network** (the plan's Phase 6 hardening) and re-check the Remotion license.
+- The server is local-only; all state-changing API routes check `Origin`; CSP and security headers are set in `next.config.ts`.
+
+## Remotion license
+
+Remotion is free for individuals and companies up to 3 people. Larger companies need a paid license, and automation is $0.01/render with a $100 monthly minimum — confirm the terms at https://www.remotion.dev/docs/license/pricing before selling this tool.
+
+## Open questions (from the plan)
+
+- Which provider generates speech/music — implement the `AudioGenerator` port per provider.
+- Whether outsiders sign up on your instance — if so, containerize untrusted code and renders.

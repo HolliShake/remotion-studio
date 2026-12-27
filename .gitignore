@@ -1,0 +1,30 @@
+# dependencies
+node_modules/
+
+# next.js
+.next/
+out/
+next-env.d.ts
+
+# production
+build/
+dist/
+
+# environment
+.env
+.env.local
+
+# runtime data: sqlite database, user projects, renders
+data/
+
+# generated user project folders are created under data/workspace
+*.tsbuildinfo
+
+# testing
+coverage/
+.tmp/
+test-results/
+playwright-report/
+
+# logs
+*.log

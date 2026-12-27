@@ -1,0 +1,349 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { glob } from 'tinyglobby';
+import { simpleGit } from 'simple-git';
+import { ForbiddenError } from '@/shared/errors';
+import { env } from '@/env';
+import { logger } from '@/server/logger';
+import { resolveExistingInside, resolveInside } from '@/server/path-guard';
+import type { FileWorkspace, ScaffoldedProject, ScaffoldedScene } from '../application/ports';
+import type { SceneEntity } from '@/modules/scenes/domain/scene';
+
+/** Must stay in sync with package.json (Remotion requires one exact version everywhere). */
+const PINNED = {
+  react: '19.3.1',
+  remotion: '4.0.551',
+  '@remotion/player': '4.0.551',
+} as const;
+
+const READABLE_EXTENSIONS = ['.ts', '.tsx', '.json'];
+const ITEM_WRITABLE_EXTENSIONS = ['.ts', '.tsx', '.json', '.css'];
+
+const projectRoot = (userId: string, projectId: string): string =>
+  path.resolve(env.WORKSPACE_ROOT, userId, projectId);
+
+const sceneRoot = (projectAbsPath: string, sceneSlug: string): string =>
+  path.join(projectAbsPath, 'scenes', sceneSlug);
+
+const sceneSrc = (projectAbsPath: string, sceneSlug: string): string =>
+  path.join(sceneRoot(projectAbsPath, sceneSlug), 'src');
+
+const itemFolder = (projectAbsPath: string, sceneSlug: string, itemId: string): string =>
+  path.join(sceneSrc(projectAbsPath, sceneSlug), 'items', itemId);
+
+export const createFileWorkspace = (): FileWorkspace => {
+  const git = (cwd: string) =>
+    simpleGit({
+      baseDir: cwd,
+      config: ['user.name=AI Remotion Studio', 'user.email=studio@localhost'],
+    });
+
+  return {
+    async readMemoryFile(projectAbsPath): Promise<string | null> {
+      try {
+        // resolveInside guards the path like every other workspace file.
+        const file = await resolveInside(projectAbsPath, 'memory.md');
+        return await fs.readFile(file, 'utf8');
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+        throw error;
+      }
+    },
+
+    async writeMemoryFile(projectAbsPath, content): Promise<void> {
+      const file = await resolveInside(projectAbsPath, 'memory.md');
+      await fs.writeFile(file, content, 'utf8');
+    },
+
+    async scaffoldProject(userId, projectId): Promise<ScaffoldedProject> {
+      const projectAbsPath = projectRoot(userId, projectId);
+      await fs.mkdir(path.join(projectAbsPath, 'assets'), { recursive: true });
+      await fs.mkdir(path.join(projectAbsPath, 'scenes'), { recursive: true });
+      await fs.writeFile(
+        path.join(projectAbsPath, 'package.json'),
+        `${JSON.stringify(
+          {
+            name: `studio-project-${projectId.slice(0, 8)}`,
+            private: true,
+            dependencies: {
+              react: PINNED.react,
+              'react-dom': PINNED.react,
+              remotion: PINNED.remotion,
+              '@remotion/player': PINNED['@remotion/player'],
+            },
+          },
+          null,
+          2,
+        )}\n`,
+      );
+      await fs.writeFile(
+        path.join(projectAbsPath, 'pnpm-workspace.yaml'),
+        "packages:\n  - 'scenes/*'\n",
+      );
+      await fs.writeFile(
+        path.join(projectAbsPath, '.gitignore'),
+        'node_modules\nrenders/\n.preview/\n',
+      );
+      await fs.writeFile(path.join(projectAbsPath, 'assets', '.gitkeep'), '');
+
+      // Scenes resolve remotion/react from the studio's one shared
+      // node_modules; a scene never needs its own install.
+      await fs
+        .symlink(path.resolve('node_modules'), path.join(projectAbsPath, 'node_modules'), 'dir')
+        .catch(() => undefined);
+
+      await git(projectAbsPath).init();
+      await git(projectAbsPath)
+        .add('.')
+        .catch(() => undefined);
+      await git(projectAbsPath)
+        .commit('studio: project scaffolded')
+        .catch((error) => logger.warn({ error }, 'git initial commit failed'));
+      return { projectAbsPath };
+    },
+
+    async deleteProject(userId, projectId, projectAbsPath) {
+      const expected = projectRoot(userId, projectId);
+      if (path.resolve(projectAbsPath) !== path.resolve(expected)) {
+        throw new ForbiddenError('The project folder does not match its owner.');
+      }
+      await fs.rm(projectRoot(userId, projectId), { recursive: true, force: true });
+    },
+
+    async scaffoldScene(projectAbsPath, scene): Promise<ScaffoldedScene> {
+      const root = sceneRoot(projectAbsPath, scene.slug);
+      await fs.mkdir(path.join(root, 'src', 'items'), { recursive: true });
+      await fs.writeFile(
+        path.join(root, 'package.json'),
+        `${JSON.stringify({ name: `scene-${scene.slug}`, private: true }, null, 2)}\n`,
+      );
+      await fs.writeFile(
+        path.join(root, 'remotion.config.ts'),
+        [
+          "import { Config } from '@remotion/cli/config';",
+          "Config.setVideoImageFormat('jpeg');",
+          'Config.setOverwriteOutput(true);',
+          '',
+        ].join('\n'),
+      );
+      await fs.writeFile(
+        path.join(root, 'src', 'index.ts'),
+        [
+          "import { registerRoot } from 'remotion';",
+          "import { RemotionRoot } from './Root';",
+          'registerRoot(RemotionRoot);',
+          '',
+        ].join('\n'),
+      );
+      await fs.writeFile(path.join(root, 'src', 'Root.tsx'), rootTsx(scene));
+      await fs.writeFile(path.join(root, 'src', 'timeline.generated.tsx'), emptyTimeline());
+      return { slug: scene.slug };
+    },
+
+    async deleteScene(projectAbsPath, scene) {
+      const root = sceneRoot(projectAbsPath, scene.slug);
+      if (!path.resolve(root).startsWith(path.resolve(projectAbsPath))) {
+        throw new ForbiddenError('The scene folder escapes the project folder.');
+      }
+      await fs.rm(root, { recursive: true, force: true });
+    },
+
+    async listSceneFiles(projectAbsPath, sceneSlug) {
+      const src = sceneSrc(projectAbsPath, sceneSlug);
+      const files = await glob(['**/*'], {
+        cwd: src,
+        onlyFiles: true,
+        dot: false,
+        ignore: ['**/node_modules/**'],
+      });
+      return files.sort();
+    },
+
+    async readSceneFile(projectAbsPath, sceneSlug, relativePath) {
+      if (!READABLE_EXTENSIONS.includes(path.extname(relativePath))) {
+        throw new ForbiddenError('Only .ts, .tsx and .json files are readable.');
+      }
+      const src = sceneSrc(projectAbsPath, sceneSlug);
+      try {
+        const abs = await resolveExistingInside(src, relativePath);
+        const stat = await fs.stat(abs);
+        if (!stat.isFile()) return undefined;
+        return await fs.readFile(abs, 'utf8');
+      } catch (error) {
+        if (error instanceof ForbiddenError) throw error;
+        return undefined;
+      }
+    },
+
+    async searchSceneFiles(projectAbsPath, sceneSlug, pattern) {
+      const src = sceneSrc(projectAbsPath, sceneSlug);
+      const files = (await this.listSceneFiles(projectAbsPath, sceneSlug)).filter((f) =>
+        READABLE_EXTENSIONS.includes(path.extname(f)),
+      );
+      const hits: { path: string; line: number; text: string }[] = [];
+      let regex: RegExp;
+      try {
+        regex = new RegExp(pattern, 'i');
+      } catch {
+        regex = new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      }
+      for (const file of files) {
+        const content = await fs.readFile(path.join(src, file), 'utf8').catch(() => '');
+        const lines = content.split('\n');
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i];
+          if (line !== undefined && regex.test(line)) {
+            hits.push({ path: file, line: i + 1, text: line.trim().slice(0, 200) });
+            if (hits.length >= 100) return hits;
+          }
+        }
+      }
+      return hits;
+    },
+
+    async writeItemFile(projectAbsPath, sceneSlug, itemId, relativePath, content) {
+      assertWritableItemPath(relativePath);
+      const folder = itemFolder(projectAbsPath, sceneSlug, itemId);
+      // The agent creates its folder on first write.
+      await fs.mkdir(folder, { recursive: true });
+      const abs = await resolveInside(folder, relativePath);
+      await fs.mkdir(path.dirname(abs), { recursive: true });
+      await fs.writeFile(abs, content, 'utf8');
+    },
+
+    async createItemDirectory(projectAbsPath, sceneSlug, itemId, relativePath) {
+      assertWritableItemPath(relativePath, true);
+      const folder = itemFolder(projectAbsPath, sceneSlug, itemId);
+      const abs = await resolveInside(folder, relativePath);
+      await fs.mkdir(abs, { recursive: true });
+    },
+
+    async moveItemPath(projectAbsPath, sceneSlug, itemId, fromRelative, toRelative) {
+      assertWritableItemPath(fromRelative);
+      assertWritableItemPath(toRelative);
+      const folder = itemFolder(projectAbsPath, sceneSlug, itemId);
+      await fs.mkdir(folder, { recursive: true });
+      const from = await resolveExistingInside(folder, fromRelative);
+      const to = await resolveInside(folder, toRelative);
+      await fs.mkdir(path.dirname(to), { recursive: true });
+      await fs.rename(from, to);
+    },
+
+    async deleteItemPath(projectAbsPath, sceneSlug, itemId, relativePath) {
+      assertWritableItemPath(relativePath, true);
+      const folder = itemFolder(projectAbsPath, sceneSlug, itemId);
+      const abs = await resolveExistingInside(folder, relativePath);
+      await fs.rm(abs, { recursive: true, force: true });
+    },
+
+    async deleteItemFolder(projectAbsPath, sceneSlug, itemId) {
+      await fs.rm(itemFolder(projectAbsPath, sceneSlug, itemId), {
+        recursive: true,
+        force: true,
+      });
+    },
+
+    async writeGeneratedSceneFile(projectAbsPath, sceneSlug, fileName, content) {
+      const root = sceneRoot(projectAbsPath, sceneSlug);
+      const abs = path.join(root, 'src', fileName);
+      const rootReal = await fs.realpath(root);
+      ensureWithin(rootReal, abs);
+      await fs.writeFile(abs, content, 'utf8');
+    },
+
+    async readGeneratedTimeline(projectAbsPath, sceneSlug) {
+      try {
+        return await fs.readFile(
+          path.join(sceneSrc(projectAbsPath, sceneSlug), 'timeline.generated.tsx'),
+          'utf8',
+        );
+      } catch {
+        return undefined;
+      }
+    },
+
+    async itemEntryFileExists(projectAbsPath, sceneSlug, itemId) {
+      try {
+        await fs.access(path.join(itemFolder(projectAbsPath, sceneSlug, itemId), 'index.tsx'));
+        return true;
+      } catch {
+        return false;
+      }
+    },
+
+    async commitSnapshot(projectAbsPath, message) {
+      const repo = git(projectAbsPath);
+      await repo.add('.').catch(() => undefined);
+      const status = await repo.status();
+      if (status.isClean()) return;
+      await repo.commit(message);
+    },
+
+    async restoreLastSnapshot(projectAbsPath) {
+      const repo = git(projectAbsPath);
+      const log = await repo.log().catch(() => undefined);
+      if (!log || log.total === 0) {
+        await repo.reset(['--hard']).catch(() => undefined);
+        return;
+      }
+      await repo.reset(['--hard', 'HEAD']);
+      await repo.clean('f', ['-d']);
+    },
+  };
+};
+
+const assertWritableItemPath = (relativePath: string, allowDirectory = false): void => {
+  if (path.isAbsolute(relativePath)) {
+    throw new ForbiddenError('The path must be relative to the item folder.');
+  }
+  const normalized = path.normalize(relativePath);
+  if (normalized === '.' || normalized.startsWith('..')) {
+    throw new ForbiddenError('The path escapes the item folder.');
+  }
+  const ext = path.extname(normalized);
+  if (ext !== '' && !ITEM_WRITABLE_EXTENSIONS.includes(ext)) {
+    throw new ForbiddenError('Only .ts, .tsx, .json and .css files can be written.');
+  }
+};
+
+const ensureWithin = (rootReal: string, candidate: string): void => {
+  const rel = path.relative(rootReal, candidate);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new ForbiddenError('The path escapes the scene folder.');
+  }
+};
+
+const rootTsx = (scene: SceneEntity): string =>
+  [
+    '// AUTO-GENERATED by the studio. The composition metadata follows the database.',
+    "import React from 'react';",
+    "import { Composition } from 'remotion';",
+    "import { Timeline } from './timeline.generated';",
+    '',
+    `export const SCENE_ID = '${scene.id}';`,
+    '',
+    'export const RemotionRoot: React.FC = () => (',
+    '  <Composition',
+    '    id={SCENE_ID}',
+    '    component={Timeline}',
+    `    durationInFrames={${scene.durationInFrames}}`,
+    `    fps={${scene.fps}}`,
+    `    width={${scene.width}}`,
+    `    height={${scene.height}}`,
+    '  />',
+    ');',
+    '',
+  ].join('\n');
+
+const emptyTimeline = (): string =>
+  [
+    '// AUTO-GENERATED by the studio. Do not edit; the agent cannot edit this file.',
+    "import React from 'react';",
+    "import { AbsoluteFill } from 'remotion';",
+    '',
+    'export const Timeline: React.FC = () => (',
+    "  <AbsoluteFill style={{ backgroundColor: '#0b0b12' }} />",
+    ');',
+    '',
+  ].join('\n');
