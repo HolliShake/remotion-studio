@@ -20,6 +20,15 @@ import path from 'node:path';
 import { parseEnv } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
+// npm runs the "install" script for npm install/ci too. Only an explicit
+// `npm run install` has npm_command=run and should perform the system setup.
+if (process.env.npm_lifecycle_event === 'install' && process.env.npm_command !== 'run') {
+  process.stdout.write(
+    'Skipping system installation during npm dependency setup. Run `npm run install` to install Remotion Studio.\n',
+  );
+  process.exit(0);
+}
+
 const platform = process.platform;
 const isWindows = platform === 'win32';
 const sourceDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');

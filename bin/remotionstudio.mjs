@@ -40,6 +40,13 @@ if (command !== 'start') {
   process.exit(2);
 }
 
+if (process.getuid?.() === 0) {
+  process.stderr.write(
+    'Do not run Remotion Studio as root. Install with sudo if needed, then run `remotionstudio start` as the installation owner without sudo.\n',
+  );
+  process.exit(1);
+}
+
 const [major, minor] = process.versions.node.split('.').map(Number);
 if (major < 20 || (major === 20 && minor < 19)) {
   process.stderr.write('Remotion Studio requires Node.js 20.19 or newer.\n');

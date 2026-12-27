@@ -26,12 +26,14 @@ Scripts: `pnpm typecheck`, `pnpm lint`, `pnpm test` (Vitest), `pnpm test:e2e` (P
 Use Node.js 20.19 or newer. Run the cross-platform installer from this source checkout:
 
 ```sh
-node scripts/install-system.mjs
+npm run install
 ```
 
-On macOS/Linux, run with `sudo` for a shared install under `/opt/remotionstudio` with the command in `/usr/local/bin`. Without `sudo`, it installs for the current user under `~/.local/share/remotionstudio` and adds a launcher under `~/.local/bin`. On Windows, it installs for the current user under `%LOCALAPPDATA%\Programs\RemotionStudio`, adds a command shim, and updates the user's PATH; open a new terminal afterward.
+On macOS/Linux, run `sudo npm run install` for a shared install under `/opt/remotionstudio` with the command in `/usr/local/bin`; the app files and service are owned and run by the invoking user, not root. Without `sudo`, it installs for the current user under `~/.local/share/remotionstudio` and adds a launcher under `~/.local/bin`. On Windows, `npm run install` installs for the current user under `%LOCALAPPDATA%\Programs\RemotionStudio`, adds a command shim, and updates the user's PATH; open a new terminal afterward.
 
 The installer creates a private `.env.production` with a generated auth secret, installs dependencies, and builds the app. It defaults to `http://localhost:3210` for the studio and port `3211` for the preview server; these are separate from development port `3000`. Add optional AI or GitHub OAuth credentials to the installed `.env.production` without changing the configured URLs.
+
+The package's `install` lifecycle hook detects ordinary `npm install` and `npm ci` and skips the system setup; only the explicit `npm run install` command installs the app.
 
 Start the web app and background worker together:
 
@@ -39,7 +41,7 @@ Start the web app and background worker together:
 remotionstudio start
 ```
 
-This command runs both processes in the foreground; press **Ctrl-C** to stop them. The installer's `REMOTIONSTUDIO_USER`, `REMOTIONSTUDIO_INSTALL_DIR`, and `REMOTIONSTUDIO_BIN_DIR` environment variables can override the default user and installation paths. User projects and the database live under the install directory's `data` folder; the installer does not copy development data into the installation.
+This command runs both processes in the foreground; press **Ctrl-C** to stop them. Do not run it with `sudo` or as root. The installer's `REMOTIONSTUDIO_USER`, `REMOTIONSTUDIO_INSTALL_DIR`, and `REMOTIONSTUDIO_BIN_DIR` environment variables can override the default user and installation paths. User projects and the database live under the install directory's `data` folder; the installer does not copy development data into the installation.
 
 ## Agent configuration
 
