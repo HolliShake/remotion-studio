@@ -116,10 +116,17 @@ export const createJobQueue = (db: Db): JobQueue => ({
     });
 
     for (const row of matchingJobs) {
-      await db
+      if (row.status === 'queued') {
+        await db.delete(job).where(and(eq(job.id, row.id), eq(job.status, 'queued')));
+        continue;
+      }
+      const cancelled = await db
         .update(job)
         .set({ status: 'cancelled' })
-        .where(and(eq(job.id, row.id), inArray(job.status, ['queued', 'running'])));
+        .where(and(eq(job.id, row.id), eq(job.status, 'running')))
+        .returning({ id: job.id })
+        .get();
+      if (!cancelled) continue;
       await db.insert(jobEvent).values({
         jobId: row.id,
         data: { type: 'status', status: 'cancelled' },

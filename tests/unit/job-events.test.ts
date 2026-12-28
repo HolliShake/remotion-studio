@@ -61,7 +61,7 @@ describe('project job event stream', () => {
     expect(await events.readProjectAfter('another-project', 0)).toEqual([]);
   });
 
-  it('cancels only active jobs scoped to deleted resources', async () => {
+  it('deletes queued jobs and cancels running jobs scoped to deleted resources', async () => {
     database = createDatabase(':memory:');
     const now = new Date();
     await database.db.insert(user).values({
@@ -134,10 +134,8 @@ describe('project job event stream', () => {
     const rows = await database.db.select({ id: job.id, status: job.status }).from(job);
     expect(rows).toEqual([
       { id: 'cancel-scene-job', status: 'cancelled' },
-      { id: 'cancel-item-job', status: 'cancelled' },
       { id: 'keep-job', status: 'queued' },
       { id: 'cancel-autopilot-job', status: 'cancelled' },
-      { id: 'cancel-project-export', status: 'cancelled' },
       { id: 'keep-finished-job', status: 'succeeded' },
     ]);
   });
