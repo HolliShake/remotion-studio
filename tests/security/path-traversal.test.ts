@@ -84,6 +84,7 @@ describe('path traversal guards', () => {
   });
 
   it('allows directories with file-like extensions inside an item folder', async () => {
+    await container.workspace.writeItemFile(projectAbsPath, sceneSlug, itemId, 'entry.ts', '');
     await expect(
       container.workspace.createItemDirectory(projectAbsPath, sceneSlug, itemId, 'assets.custom'),
     ).resolves.toBeUndefined();
