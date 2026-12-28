@@ -3,6 +3,11 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { isDomainError } from '@/shared/errors';
 import type { Actor } from '@/shared/types';
 import type { StudioContainer } from '@/server/container';
+import {
+  isSubstantiveItemBrief,
+  ITEM_BRIEF_REJECTION,
+  STUDIO_FULL_GUIDE,
+} from '@/shared/studio-guide';
 
 /**
  * The studio's built-in MCP server: every app capability as MCP tools, so
@@ -51,8 +56,12 @@ export const createStudioMcpServer = (container: StudioContainer, actor: Actor):
   const server = new McpServer(
     { name: 'ai-remotion-studio', version: '1.0.0' },
     {
-      instructions:
-        'Drive the AI Remotion Studio: projects, scenes, timeline items, generation jobs, project memory and autopilot. Scene generation runs as background jobs — queue them, then poll get_job.',
+      instructions: [
+        'Drive the AI Remotion Studio with exactly the tools below — there are no others; never invent endpoints, fields or workflows.',
+        'Scene generation runs as background jobs: queue them, then poll get_job until it succeeds or fails.',
+        '',
+        STUDIO_FULL_GUIDE,
+      ].join('\n'),
     },
   );
 
@@ -184,17 +193,22 @@ export const createStudioMcpServer = (container: StudioContainer, actor: Actor):
   tool(
     server,
     'create_track_item',
-    'Adds a prompt item to a scene track (video or audio). Without startFrame it is placed after the last item on that track. Generation is queued separately with generate_item.',
+    'Adds a prompt item to a scene\'s existing video or audio track (tracks are auto-created with every scene — there is no create_track). The prompt must be a FULL creative brief, never a bare label like "Intro": video items — subject, on-screen text verbatim, style, palette, motion beats; audio items — voice-over script verbatim or music description. Without startFrame it is placed after the last item on that track. Generation is queued separately with generate_item.',
     {
       sceneId: z.string(),
       trackType: z.enum(['video', 'audio']),
-      prompt: z.string().min(1),
+      prompt: z.string().min(1).refine(isSubstantiveItemBrief, { message: ITEM_BRIEF_REJECTION }),
       startFrame: z.number().int().min(0).optional(),
       durationInFrames: z.number().int().min(15).optional(),
     },
     async (args) => {
       const sceneId = z.string().parse(args.sceneId);
       const trackType = z.enum(['video', 'audio']).parse(args.trackType);
+      const prompt = z
+        .string()
+        .min(1)
+        .refine(isSubstantiveItemBrief, { message: ITEM_BRIEF_REJECTION })
+        .parse(args.prompt);
       const timeline = await q.getSceneTimeline(actor, sceneId);
       const track = timeline.tracks.find((t) => t.type === trackType);
       if (!track) throw new Error(`The scene has no ${trackType} track.`);
@@ -208,7 +222,7 @@ export const createStudioMcpServer = (container: StudioContainer, actor: Actor):
       const result = await c.createTrackItem(actor, {
         trackId: track.id,
         source: 'prompt',
-        prompt: z.string().parse(args.prompt),
+        prompt,
         startFrame,
         durationInFrames: z.number().int().min(15).optional().parse(args.durationInFrames) ?? 90,
       });
@@ -220,7 +234,7 @@ export const createStudioMcpServer = (container: StudioContainer, actor: Actor):
   tool(
     server,
     'update_item_prompt',
-    "Rewrites a prompt item's prompt (what the writing agent generates for it).",
+    "Rewrites a prompt item's prompt (what the writing agent generates for it). Like create_track_item, write a full creative brief, never a bare label.",
     { itemId: z.string(), prompt: z.string().min(1) },
     async (args) => {
       const result = await c.updateTrackItemPrompt(actor, {

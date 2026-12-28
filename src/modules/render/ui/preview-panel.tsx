@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMutation } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { Code2, Download, Eye, Loader2, RefreshCw, Clapperboard } from 'lucide-react';
+import { Code2, Download, Eye, FileCode2, Loader2, RefreshCw, Clapperboard } from 'lucide-react';
 import { api } from '@/shared/api-client';
 import { Button } from '@/shared/ui/button';
 import { cn } from '@/shared/utils';
@@ -96,6 +96,18 @@ export function PreviewPanel({
     return () => window.removeEventListener('studio:seek', onSeek);
   }, []);
 
+  // A background preview build (this scene or the whole project) finished:
+  // reload the iframe so the player shows the new bundle without a manual
+  // rebuild or a page refresh.
+  useEffect(() => {
+    const onPreviewBuilt = (event: Event): void => {
+      const builtSceneId = (event as CustomEvent<string>).detail;
+      if (!builtSceneId || builtSceneId === sceneId) setIframeKey((key) => key + 1);
+    };
+    window.addEventListener('studio:preview-built', onPreviewBuilt);
+    return () => window.removeEventListener('studio:preview-built', onPreviewBuilt);
+  }, [sceneId]);
+
   // The audio mixer's master strip drives the preview player's volume.
   useEffect(() => {
     const onMasterAudio = (event: Event): void => {
@@ -177,6 +189,34 @@ export function PreviewPanel({
     onError: (error: Error) => toast.error(error.message),
   });
 
+  const [exportTsBusy, setExportTsBusy] = useState(false);
+
+  // A standalone TypeScript Remotion project (zip): npm install && npx remotion studio.
+  const exportTypeScript = async () => {
+    setExportTsBusy(true);
+    try {
+      const response = await fetch(`/api/projects/${projectId}/export-typescript`);
+      if (!response.ok) {
+        const detail = (await response.json().catch(() => null)) as { message?: string } | null;
+        throw new Error(detail?.message ?? 'The export failed.');
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `${(scene?.title ?? 'project').toLowerCase().replace(/[^a-z0-9]+/g, '-')}-remotion-project.zip`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+      toast.success('TypeScript project exported — npm install, then npx remotion studio.');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'The export failed.');
+    } finally {
+      setExportTsBusy(false);
+    }
+  };
+
   const src = `${previewOrigin}/p/${sceneId}/index.html?t=${encodeURIComponent(previewToken)}`;
   const sandbox = previewSandboxForOrigins(previewOrigin, appOrigin);
   const scene = sceneData?.scene;
@@ -222,6 +262,16 @@ export function PreviewPanel({
           >
             {renderScene.isPending ? <Loader2 className='animate-spin' /> : <Download />}
             Render
+          </Button>
+          <Button
+            variant='ghost'
+            size='sm'
+            disabled={exportTsBusy}
+            onClick={() => void exportTypeScript()}
+            title='Export as a standalone TypeScript Remotion project (zip)'
+          >
+            {exportTsBusy ? <Loader2 className='animate-spin' /> : <FileCode2 />}
+            TS project
           </Button>
           <Button
             variant='outline'

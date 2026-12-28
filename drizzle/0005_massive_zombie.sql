@@ -1,0 +1,1 @@
+ALTER TABLE `job` ADD `attempts` integer DEFAULT 0 NOT NULL;

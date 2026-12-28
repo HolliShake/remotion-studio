@@ -27,6 +27,9 @@ export const env = createEnv({
     AUDIO_TTS_MODEL: z.string().default('gpt-4o-mini-tts'),
     AUDIO_TTS_VOICE: z.string().default('alloy'),
     MAX_UPLOAD_MB: z.coerce.number().int().positive().default(100),
+    // A job that fails (or crashes the worker) this many times is quarantined
+    // as a poison pill instead of being retried, so the queue always drains.
+    JOB_MAX_ATTEMPTS: z.coerce.number().int().positive().default(3),
     RENDER_CONCURRENCY: z.coerce.number().int().positive().default(1),
     // Rendering a still validates every generated item, but needs a headless
     // browser. Deployments without one (serverless sandboxes) can disable the
@@ -58,6 +61,7 @@ export const env = createEnv({
     AUDIO_TTS_MODEL: process.env.AUDIO_TTS_MODEL,
     AUDIO_TTS_VOICE: process.env.AUDIO_TTS_VOICE,
     MAX_UPLOAD_MB: process.env.MAX_UPLOAD_MB,
+    JOB_MAX_ATTEMPTS: process.env.JOB_MAX_ATTEMPTS,
     RENDER_CONCURRENCY: process.env.RENDER_CONCURRENCY,
     SCENE_STILL_VALIDATION: process.env.SCENE_STILL_VALIDATION,
     LOG_LEVEL: process.env.LOG_LEVEL,

@@ -47,7 +47,12 @@ import { uploadAsset, deleteAsset } from '@/modules/assets/application/commands'
 import { getAssetContent, listAssets } from '@/modules/assets/application/queries';
 import { queueGenerateItem } from '@/modules/agent/application/commands';
 import { createJobLookup } from '@/modules/render/infrastructure/job-lookup';
-import { queuePreview, queueRender, cancelJob } from '@/modules/render/application/commands';
+import {
+  queuePreview,
+  queueRender,
+  cancelJob,
+  recoverFailedJobs,
+} from '@/modules/render/application/commands';
 import { getJob, listJobs } from '@/modules/render/application/queries';
 import { createCopilotConnectionStore } from '@/modules/copilot/infrastructure/copilot-connection-store';
 import { createGithubAccountStore } from '@/modules/ai-settings/infrastructure/github-account-repository';
@@ -98,6 +103,7 @@ export interface StudioContainer {
     queuePreview: ReturnType<typeof queuePreview>;
     queueRender: ReturnType<typeof queueRender>;
     cancelJob: ReturnType<typeof cancelJob>;
+    recoverFailedJobs: ReturnType<typeof recoverFailedJobs>;
     selectCopilotModel: ReturnType<typeof selectCopilotModel>;
     saveProviderConfig: ReturnType<typeof saveProviderConfig>;
     queueProjectAutopilot: ReturnType<typeof queueProjectAutopilot>;
@@ -201,6 +207,7 @@ export const createContainer = (db: Db): StudioContainer => {
       queuePreview: queuePreview({ scenes, queue }),
       queueRender: queueRender({ scenes, queue }),
       cancelJob: cancelJob({ queue, jobs }),
+      recoverFailedJobs: recoverFailedJobs({ db, events }),
       selectCopilotModel: selectCopilotModel({ connections: copilotConnections }),
       queueProjectAutopilot: queueProjectAutopilot({ projects, queue }),
       saveProviderConfig: saveProviderConfig({
@@ -222,8 +229,8 @@ export const createContainer = (db: Db): StudioContainer => {
       getScene: getScene({ scenes }),
       listSceneFiles: listSceneFiles({ scenes, projects, workspace }),
       getSceneFileContent: getSceneFileContent({ scenes, projects, workspace }),
-      getSceneTimeline: getSceneTimeline({ tracks, items }),
-      getTrackItem: getTrackItem({ tracks, items }),
+      getSceneTimeline: getSceneTimeline({ tracks, items, scenes }),
+      getTrackItem: getTrackItem({ tracks, items, scenes }),
       listAssets: listAssets({ assets, projects }),
       getAssetContent: getAssetContent({ assets, projects, store: assetStore }),
       getJob: getJob({ jobs }),

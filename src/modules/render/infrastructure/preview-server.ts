@@ -73,11 +73,7 @@ const cookieForProject = (cookieHeader: string | undefined, projectId: string): 
 };
 
 /** Token from the query string, the scoped cookie, or the Referer. */
-const tokenForRequest = (
-  url: URL,
-  req: http.IncomingMessage,
-  projectId: string,
-): string | null =>
+const tokenForRequest = (url: URL, req: http.IncomingMessage, projectId: string): string | null =>
   url.searchParams.get('t') ??
   cookieForProject(req.headers.cookie, projectId) ??
   tokenFromReferer(req.headers.referer);
@@ -112,7 +108,12 @@ export const startPreviewServer = (
           const scene = await lookup.resolveScene(sceneId);
           if (!scene) return notFound(res);
           const queryToken = url.searchParams.get('t');
-          if (!verifyPreviewToken(scene.projectId, queryToken ?? tokenForRequest(url, req, scene.projectId))) {
+          if (
+            !verifyPreviewToken(
+              scene.projectId,
+              queryToken ?? tokenForRequest(url, req, scene.projectId),
+            )
+          ) {
             return forbidden(res);
           }
           const content = await fs
@@ -125,9 +126,16 @@ export const startPreviewServer = (
           // cookie minted for one project never validates for another.
           const setCookie: Record<string, string> = {};
           if (file === 'index.html' && queryToken) {
-            setCookie['Set-Cookie'] = `${PREVIEW_COOKIE}=${encodeURIComponent(`${scene.projectId}:${queryToken}`)}; Path=/p/; HttpOnly; SameSite=Lax; Max-Age=3600`;
+            setCookie['Set-Cookie'] =
+              `${PREVIEW_COOKIE}=${encodeURIComponent(`${scene.projectId}:${queryToken}`)}; Path=/p/; HttpOnly; SameSite=Lax; Max-Age=3600`;
           }
-          send(res, 200, content, CONTENT_TYPES[path.extname(file)] ?? 'application/octet-stream', setCookie);
+          send(
+            res,
+            200,
+            content,
+            CONTENT_TYPES[path.extname(file)] ?? 'application/octet-stream',
+            setCookie,
+          );
           return;
         }
 

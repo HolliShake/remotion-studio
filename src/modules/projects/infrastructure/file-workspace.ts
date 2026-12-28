@@ -302,7 +302,7 @@ const assertWritableItemPath = (relativePath: string, allowDirectory = false): v
     throw new ForbiddenError('The path escapes the item folder.');
   }
   const ext = path.extname(normalized);
-  if (ext !== '' && !ITEM_WRITABLE_EXTENSIONS.includes(ext)) {
+  if (!allowDirectory && ext !== '' && !ITEM_WRITABLE_EXTENSIONS.includes(ext)) {
     throw new ForbiddenError('Only .ts, .tsx, .json and .css files can be written.');
   }
 };

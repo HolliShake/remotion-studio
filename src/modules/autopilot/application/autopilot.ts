@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { BadRequestError, DomainError, NotFoundError } from '@/shared/errors';
+import { BadRequestError, NotFoundError } from '@/shared/errors';
 import type { Actor } from '@/shared/types';
 import { err, ok } from 'neverthrow';
 import type { CommandResult } from '@/shared/result';
@@ -7,15 +7,26 @@ import type { JobQueue } from '@/server/jobs/queue';
 import type { ProjectRepository, FileWorkspace } from '@/modules/projects/application/ports';
 import type { AgentRuntime } from '@/modules/agent/application/ports';
 import type { CreateSceneCommand } from '@/modules/scenes/application/commands';
+import type { UpdateSceneCommand } from '@/modules/scenes/application/commands';
 import type { CreateTrackItemCommand } from '@/modules/timeline/application/commands';
 import type { SceneRepository } from '@/modules/scenes/application/ports';
 import { getSceneTimeline, type TimelineQueriesDeps } from '@/modules/timeline/application/queries';
 import type { TrackRepository } from '@/modules/timeline/application/ports';
+import { MAX_DURATION_FRAMES } from '@/modules/scenes/domain/scene';
+import {
+  isSubstantiveItemBrief,
+  ITEM_BRIEF_REJECTION,
+  STUDIO_FULL_GUIDE,
+} from '@/shared/studio-guide';
 
 /** Hard caps so one runaway plan cannot fill the database or the worker. */
 export const AUTOPILOT_MAX_SCENES = 12;
 export const AUTOPILOT_MAX_ITEMS_PER_SCENE = 10;
 export const AUTOPILOT_MAX_ITEM_FRAMES = 30 * 60 * 10; // ten minutes at 30fps
+
+/** The project's single final scene: holds every scene as a scene-reference
+ *  clip in order, so it is the final renderable output of the whole project. */
+export const FINAL_SCENE_TITLE = 'Final Cut';
 
 /** The plan JSON the single agent returns for the whole project. */
 const PlanSchema = z.object({
@@ -29,7 +40,14 @@ const PlanSchema = z.object({
           .array(
             z.object({
               trackType: z.enum(['video', 'audio']),
-              prompt: z.string().min(1).max(2000),
+              /** A full creative brief — bare labels are rejected. */
+              prompt: z
+                .string()
+                .min(1)
+                .max(2000)
+                .refine(isSubstantiveItemBrief, {
+                  message: `item prompt is a bare label, not a brief — ${ITEM_BRIEF_REJECTION}`,
+                }),
               startFrame: z.number().int().min(0),
               durationInFrames: z.number().int().min(15).max(9000),
             }),
@@ -53,6 +71,10 @@ export type AutopilotDeps = {
   workspace: FileWorkspace;
   queue: JobQueue;
   createScene: (actor: Actor, cmd: CreateSceneCommand) => Promise<CommandResult<unknown>>;
+  /** Keeps the final-cut scene's length in sync with the scenes it holds. */
+  updateScene: (actor: Actor, cmd: UpdateSceneCommand) => Promise<CommandResult<unknown>>;
+  /** Clears the final-cut track before it is re-assembled. */
+  deleteTrackItem: (actor: Actor, cmd: { itemId: string }) => Promise<CommandResult<void>>;
   createTrackItem: (
     actor: Actor,
     cmd: CreateTrackItemCommand,
@@ -88,7 +110,10 @@ const buildPlanningPrompt = (input: {
 }): string =>
   [
     'You are the planning agent of a Remotion video studio.',
-    'Plan the ENTIRE project from the user prompt below: every scene and every track item.',
+    'Plan the ENTIRE project from the user prompt below: every scene and every track item of both tracks.',
+    'Think like a showrunner: a coherent narrative arc (opening hook → body beats → closing), one visual style (palette, typography, motion rhythm) shared by every scene.',
+    '',
+    STUDIO_FULL_GUIDE,
     '',
     'Existing scenes (plan only what is missing — do not duplicate):',
     input.existingScenes.length > 0
@@ -114,7 +139,15 @@ const buildPlanningPrompt = (input: {
             items: [
               {
                 trackType: 'video',
-                prompt: 'What this clip shows. Mention styles, colors, text, motion.',
+                prompt:
+                  'Full creative brief for this clip: subject and on-screen text verbatim, style and palette, typography, motion beats with timing, how it enters and exits.',
+                startFrame: 0,
+                durationInFrames: 150,
+              },
+              {
+                trackType: 'audio',
+                prompt:
+                  'Voice-over script verbatim, or music description: mood, instruments, pacing, swells and fades with timing.',
                 startFrame: 0,
                 durationInFrames: 150,
               },
@@ -127,9 +160,15 @@ const buildPlanningPrompt = (input: {
       0,
     ),
     '',
-    `Rules: at most ${AUTOPILOT_MAX_SCENES} scenes and ${AUTOPILOT_MAX_ITEMS_PER_SCENE} items per scene;`,
-    'video items first at startFrame 0 on the video track, audio items (voice-over/music) on the audio track;',
-    'items on one track must not overlap; durations are in frames (30 fps).',
+    'Rules:',
+    `1. At most ${AUTOPILOT_MAX_SCENES} scenes and ${AUTOPILOT_MAX_ITEMS_PER_SCENE} items per scene.`,
+    '2. Every scene MUST have video items that tile its full duration: start at frame 0, back to back, ending exactly at the scene duration — no gaps, no overlaps.',
+    '3. Every scene SHOULD also have audio items on the audio track (voice-over and/or music) — a silent scene needs a reason.',
+    '4. Video and audio items may describe different lengths; audio may run under the whole scene while the video cuts between clips.',
+    '5. Durations are in frames at 30 fps (300 frames = 10 seconds). Keep scenes between 90 and 1800 frames.',
+    '6. Do NOT plan a final/summary scene — the studio assembles the final renderable output automatically from your scenes.',
+    '7. Do NOT plan tracks — every scene already has exactly one video and one audio track; your items are placed on them by trackType.',
+    '8. Every item prompt MUST be a complete creative brief (see "Track-item prompts are creative briefs" above) — plans containing bare labels like "Intro" or "Music" are REJECTED and the whole run fails. Write each brief as if the clip\'s designer will never see anything else.',
   ].join('\n');
 
 /** Extracts the first JSON object in a response (models sometimes add prose). */
@@ -160,6 +199,111 @@ export const parsePlan = (raw: string): AutopilotPlan => {
 };
 
 /**
+ * Assembles the project's single final-cut scene: one video track holding a
+ * scene-reference clip for EVERY scene of the project, back to back in
+ * order — the final renderable output. Safe to call on every run: the
+ * final-cut track is rebuilt from scratch (existing clips removed first),
+ * the scene's duration follows the total, and a failure here never aborts
+ * the autopilot run.
+ */
+const assembleFinalCut = async (
+  deps: AutopilotDeps,
+  actor: Actor,
+  projectId: string,
+  emit: (data: { type: string } & Record<string, unknown>) => Promise<void> | void,
+): Promise<{ message: string; sceneId: string | null }> => {
+  const all = await deps.scenes.listByProjectForUser(actor, projectId);
+  const master = all.find((s) => s.title === FINAL_SCENE_TITLE);
+  const contentScenes = all.filter((s) => s.title !== FINAL_SCENE_TITLE);
+  if (contentScenes.length === 0) {
+    return { message: '', sceneId: master?.id ?? null };
+  }
+
+  const totalFrames = Math.min(
+    MAX_DURATION_FRAMES,
+    contentScenes.reduce((sum, s) => sum + s.durationInFrames, 0),
+  );
+
+  let masterId: string;
+  if (master) {
+    masterId = master.id;
+    if (master.durationInFrames !== totalFrames) {
+      const patched = await deps.updateScene(actor, {
+        sceneId: master.id,
+        durationInFrames: totalFrames,
+      });
+      if (patched.isErr()) {
+        emit({
+          type: 'autopilot-scene-failed',
+          message: `The final cut's length could not be updated: ${patched.error.message}.`,
+        });
+      }
+    }
+  } else {
+    const created = await deps.createScene(actor, {
+      projectId,
+      title: FINAL_SCENE_TITLE,
+      description: 'Final renderable output — every scene of the project assembled in order.',
+      durationInFrames: totalFrames,
+    });
+    if (created.isErr()) {
+      return {
+        message: `The final cut scene could not be created: ${created.error.message}.`,
+        sceneId: null,
+      };
+    }
+    masterId = (created.value as { id: string }).id;
+  }
+
+  const timeline = await getSceneTimeline({
+    tracks: deps.tracks,
+    items: deps.items,
+    scenes: deps.scenes,
+  })(actor, masterId);
+  const videoTrack = timeline.tracks.find((t) => t.type === 'video');
+  if (!videoTrack) {
+    return { message: 'The final cut has no video track.', sceneId: masterId };
+  }
+
+  // Rebuild from scratch: remove the previous final-cut clips first.
+  for (const previous of videoTrack.items) {
+    const removed = await deps.deleteTrackItem(actor, { itemId: previous.id });
+    if (removed.isErr()) {
+      emit({
+        type: 'autopilot-scene-failed',
+        message: `A previous final-cut clip could not be removed: ${removed.error.message}.`,
+      });
+    }
+  }
+
+  let cursor = 0;
+  const skipped: string[] = [];
+  for (const scene of contentScenes) {
+    const item = await deps.createTrackItem(actor, {
+      trackId: videoTrack.id,
+      source: 'scene',
+      refSceneId: scene.id,
+      startFrame: cursor,
+      durationInFrames: scene.durationInFrames,
+    });
+    if (item.isErr()) {
+      skipped.push(scene.title);
+      continue; // e.g. the scene already references the final cut (cycle)
+    }
+    cursor += scene.durationInFrames;
+  }
+
+  const seconds = Math.round(cursor / 30);
+  return {
+    message:
+      `Final cut assembled: ${contentScenes.length - skipped.length} of ${contentScenes.length} scene(s) in order, ` +
+      `~${seconds}s total — the project's final renderable output.` +
+      (skipped.length > 0 ? ` Skipped (cycle): ${skipped.join(', ')}.` : ''),
+    sceneId: masterId,
+  };
+};
+
+/**
  * One agent, one project prompt: plan every scene, create them with their
  * track items, queue a generation job per prompt item, and append what it
  * learned to memory.md.
@@ -182,14 +326,18 @@ export const runProjectAutopilot = (deps: AutopilotDeps) => {
     const prompt = buildPlanningPrompt({
       projectPrompt: project.prompt ?? '',
       memory,
-      existingScenes: existing.map((s) => ({ title: s.title, description: s.description })),
+      // The final-cut scene is assembly, not creative content: never show it
+      // to the planner as something that already exists.
+      existingScenes: existing
+        .filter((s) => s.title !== FINAL_SCENE_TITLE)
+        .map((s) => ({ title: s.title, description: s.description })),
     });
 
     let planText = '';
     for await (const event of runtime.run(
       {
         systemPrompt:
-          'You plan Remotion video projects. You always answer with a single JSON object and nothing else.',
+          "You plan Remotion video projects. You know the studio's data model, its agents and its rules — they are stated in the task and are facts, never guesses. You always answer with a single JSON object and nothing else.",
         userPrompt: prompt,
         prompt,
         tools: [],
@@ -211,51 +359,97 @@ export const runProjectAutopilot = (deps: AutopilotDeps) => {
     });
 
     // Execute the plan deterministically: scene, tracks, items, jobs.
+    // Failsafe: one scene failing must never abort the rest — every scene
+    // gets its own try/catch and the run always finishes with a summary.
     const queuedJobIds: string[] = [];
+    const failedScenes: string[] = [];
     for (const scenePlan of plan.scenes) {
-      const created = await deps.createScene(actor, {
-        projectId,
-        title: scenePlan.title,
-        description: scenePlan.description ?? null,
-        durationInFrames: Math.min(scenePlan.durationInFrames, 6000),
-      });
-      if (created.isErr()) return err(created.error);
-      const sceneId = (created.value as { id: string }).id;
-      const timeline = await getSceneTimeline({ tracks: deps.tracks, items: deps.items })(
-        actor,
-        sceneId,
-      );
-      for (const itemPlan of scenePlan.items) {
-        const track = timeline.tracks.find((t) => t.type === itemPlan.trackType);
-        if (!track) continue;
-        const item = await deps.createTrackItem(actor, {
-          trackId: track.id,
-          source: 'prompt',
-          prompt: itemPlan.prompt,
-          startFrame: itemPlan.startFrame,
-          durationInFrames: Math.min(itemPlan.durationInFrames, AUTOPILOT_MAX_ITEM_FRAMES),
-        });
-        if (item.isErr()) continue; // overlap or cap: skip, keep the rest
-        const { jobId } = await deps.queue.enqueue({
+      try {
+        const created = await deps.createScene(actor, {
           projectId,
-          kind: 'agent',
-          payload: { itemId: item.value.itemId },
+          title: scenePlan.title,
+          description: scenePlan.description ?? null,
+          durationInFrames: Math.min(scenePlan.durationInFrames, 6000),
         });
-        queuedJobIds.push(jobId);
+        if (created.isErr()) {
+          failedScenes.push(scenePlan.title);
+          emit({
+            type: 'autopilot-scene-failed',
+            message: `Scene "${scenePlan.title}" could not be created: ${created.error.message}. Continuing with the remaining scenes.`,
+          });
+          continue;
+        }
+        const sceneId = (created.value as { id: string }).id;
+        const timeline = await getSceneTimeline({
+          tracks: deps.tracks,
+          items: deps.items,
+          scenes: deps.scenes,
+        })(actor, sceneId);
+        for (const itemPlan of scenePlan.items) {
+          const track = timeline.tracks.find((t) => t.type === itemPlan.trackType);
+          if (!track) continue;
+          const item = await deps.createTrackItem(actor, {
+            trackId: track.id,
+            source: 'prompt',
+            prompt: itemPlan.prompt,
+            startFrame: itemPlan.startFrame,
+            durationInFrames: Math.min(itemPlan.durationInFrames, AUTOPILOT_MAX_ITEM_FRAMES),
+          });
+          if (item.isErr()) continue; // overlap or cap: skip, keep the rest
+          const { jobId } = await deps.queue.enqueue({
+            projectId,
+            kind: 'agent',
+            payload: { itemId: item.value.itemId },
+          });
+          queuedJobIds.push(jobId);
+        }
+        emit({
+          type: 'autopilot-scene',
+          message: `Scene "${scenePlan.title}" created.`,
+          sceneId,
+        });
+      } catch (error) {
+        // A crashed scene must not stop the project: keep going.
+        failedScenes.push(scenePlan.title);
+        emit({
+          type: 'autopilot-scene-failed',
+          message: `Scene "${scenePlan.title}" failed: ${error instanceof Error ? error.message : String(error)}. Continuing with the remaining scenes.`,
+        });
       }
+    }
+
+    // The final cut: one master scene holding every scene of the project —
+    // the final renderable output. Failsafe like the scenes above: an error
+    // here is reported but never aborts the run.
+    let finalCutNote = '';
+    try {
+      const finalCut = await assembleFinalCut(deps, actor, projectId, emit);
+      if (finalCut.message && finalCut.sceneId) {
+        emit({
+          type: 'autopilot-final',
+          message: finalCut.message,
+          sceneId: finalCut.sceneId,
+        });
+        finalCutNote = finalCut.message;
+      } else if (finalCut.message) {
+        emit({ type: 'autopilot-scene-failed', message: finalCut.message });
+      }
+    } catch (error) {
       emit({
-        type: 'autopilot-scene',
-        message: `Scene "${scenePlan.title}" created.`,
-        sceneId,
+        type: 'autopilot-scene-failed',
+        message: `The final cut could not be assembled: ${error instanceof Error ? error.message : String(error)}. The scenes themselves are fine.`,
       });
     }
 
-    // memory.md: agent notes + what actually runs now.
+    // memory.md: agent notes + what actually runs now. A failure here must
+    // not undo the scenes that were created.
     const stamp = new Date().toISOString();
     const memorySection = [
       `## ${stamp} — autopilot run`,
       plan.memoryNotes?.trim() ?? '(no notes)',
       `Planned ${plan.scenes.length} scene(s); queued ${queuedJobIds.length} generation job(s).`,
+      ...(failedScenes.length > 0 ? [`Failed to create: ${failedScenes.join(', ')}.`] : []),
+      ...(finalCutNote ? [`Final cut: ${finalCutNote}`] : []),
       '',
     ].join('\n');
     const nextMemory = [
@@ -264,11 +458,21 @@ export const runProjectAutopilot = (deps: AutopilotDeps) => {
       '',
       memorySection,
     ].join('\n');
-    await deps.workspace.writeMemoryFile(project.projectAbsPath, nextMemory);
+    try {
+      await deps.workspace.writeMemoryFile(project.projectAbsPath, nextMemory);
+    } catch (error) {
+      emit({
+        type: 'autopilot-scene-failed',
+        message: `Scenes were created but memory.md could not be written: ${error instanceof Error ? error.message : String(error)}.`,
+      });
+    }
 
     emit({
       type: 'autopilot-done',
-      message: `Autopilot finished: ${queuedJobIds.length} generation job(s) queued.`,
+      message:
+        failedScenes.length > 0
+          ? `Autopilot finished with ${failedScenes.length} scene(s) skipped and ${queuedJobIds.length} generation job(s) queued.`
+          : `Autopilot finished: ${queuedJobIds.length} generation job(s) queued.`,
     });
     return ok();
   };

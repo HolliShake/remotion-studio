@@ -3,6 +3,7 @@ import type { Actor } from '@/shared/types';
 import type { TrackItemState, ItemStatus, ItemSource } from '../domain/track-item';
 import type { TrackState } from '../domain/track';
 import type { TrackItemRepository, TrackRepository } from './ports';
+import type { SceneRepository } from '@/modules/scenes/application/ports';
 import type { AssetEntity } from '@/modules/assets/domain/asset';
 
 export type TrackItemDTO = {
@@ -12,6 +13,8 @@ export type TrackItemDTO = {
   prompt: string | null;
   assetId: string | null;
   refSceneId: string | null;
+  /** Title of the referenced scene, for scene-remix clips. */
+  refSceneTitle: string | null;
   startFrame: number;
   durationInFrames: number;
   trimStartFrame: number;
@@ -57,6 +60,7 @@ export interface TimelineQueriesDeps {
   items: TrackItemRepository & {
     assetsForItems(actor: Actor, itemIds: string[]): Promise<Map<string, AssetEntity[]>>;
   };
+  scenes: SceneRepository;
 }
 
 export const getSceneTimeline =
@@ -79,6 +83,14 @@ export const getSceneTimeline =
       bucket.push(item);
       byTrack.set(item.trackId, bucket);
     }
+    // Referenced scenes are resolved once for the whole timeline (remix clips).
+    const refSceneTitles = new Map<string, string>();
+    for (const item of items) {
+      if (item.refSceneId && !refSceneTitles.has(item.refSceneId)) {
+        const refScene = await deps.scenes.findByIdForUser(actor, item.refSceneId);
+        refSceneTitles.set(item.refSceneId, refScene?.title ?? '(deleted scene)');
+      }
+    }
     const trackDTOs: TrackDTO[] = tracks
       .slice()
       .sort((a, b) => a.position - b.position)
@@ -96,7 +108,14 @@ export const getSceneTimeline =
         items: (byTrack.get(track.id) ?? [])
           .slice()
           .sort((a, b) => a.startFrame - b.startFrame)
-          .map((item) => toTrackItemDTO(item, assetMap.get(item.id) ?? [], attachedAssets)),
+          .map((item) =>
+            toTrackItemDTO(
+              item,
+              assetMap.get(item.id) ?? [],
+              attachedAssets,
+              refSceneTitles.get(item.refSceneId ?? '') ?? null,
+            ),
+          ),
       }));
     return {
       sceneId,
@@ -111,13 +130,19 @@ export const getTrackItem =
     if (!loaded) throw new NotFoundError('track item');
     const assetMap = await deps.items.assetsForItems(actor, [itemId]);
     const attached = await deps.items.attachedAssets(actor, [loaded.item.assetId]);
-    return toTrackItemDTO(loaded.item, assetMap.get(itemId) ?? [], attached);
+    let refSceneTitle: string | null = null;
+    if (loaded.item.refSceneId) {
+      const refScene = await deps.scenes.findByIdForUser(actor, loaded.item.refSceneId);
+      refSceneTitle = refScene?.title ?? '(deleted scene)';
+    }
+    return toTrackItemDTO(loaded.item, assetMap.get(itemId) ?? [], attached, refSceneTitle);
   };
 
 const toTrackItemDTO = (
   item: TrackItemState,
   assets: AssetEntity[],
   assetMap?: Map<string, AssetEntity>,
+  refSceneTitle?: string | null,
 ): TrackItemDTO => {
   const attached = item.assetId ? assetMap?.get(item.assetId) : undefined;
   return {
@@ -127,6 +152,7 @@ const toTrackItemDTO = (
     prompt: item.prompt,
     assetId: item.assetId,
     refSceneId: item.refSceneId,
+    refSceneTitle: refSceneTitle ?? null,
     startFrame: item.startFrame,
     durationInFrames: item.durationInFrames,
     trimStartFrame: item.trimStartFrame,

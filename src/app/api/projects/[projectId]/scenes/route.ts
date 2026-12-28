@@ -6,7 +6,7 @@ const paramsSchema = z.object({ projectId: z.string() });
 const createSceneSchema = z.object({
   title: z.string().min(1),
   description: z.string().max(500).optional().nullable(),
-  fps: z.number().int().min(12).max(60).optional(),
+  fps: z.number().int().min(12).max(240).optional(),
   width: z.number().int().min(16).max(7680).optional(),
   height: z.number().int().min(16).max(4320).optional(),
   durationInFrames: z.number().int().min(1).max(216000).optional(),

@@ -20,11 +20,21 @@ import { createPreviewBuilder } from '@/modules/render/infrastructure/preview-bu
 import { saveItemStateUnscoped } from '@/modules/timeline/infrastructure/track-item-repository';
 import { createCopilotConnectionStore } from '@/modules/copilot/infrastructure/copilot-connection-store';
 import { runProjectAutopilot } from '@/modules/autopilot/application/autopilot';
+import { releaseItemsOfFailedJob } from '@/server/jobs/failsafe';
+import { maxJobAttempts } from '@/server/jobs/attempts';
+import { requeueJob } from '@/server/jobs/recovery';
 import { createProjectRepository } from '@/modules/projects/infrastructure/project-repository';
 import { createSceneRepository } from '@/modules/scenes/infrastructure/scene-repository';
 import { createTrackRepository } from '@/modules/timeline/infrastructure/track-repository';
 import { createTrackItemRepository } from '@/modules/timeline/infrastructure/track-item-repository';
 import { decryptToken, encryptToken } from '@/modules/copilot/infrastructure/copilot-token-cipher';
+import { inspectCopilotToken } from '@/modules/copilot/infrastructure/copilot-hub';
+import { createProviderModelLister } from '@/modules/ai-settings/infrastructure/provider-model-lister';
+import {
+  DEFAULT_CHEAPEST_MODEL,
+  isAutoCheapestModel,
+  pickCheapestModel,
+} from '@/modules/ai-settings/domain/model-cost';
 import { createGithubAccountStore } from '@/modules/ai-settings/infrastructure/github-account-repository';
 import { createProviderConfigStore } from '@/modules/ai-settings/infrastructure/ai-settings-repositories';
 import { createTtsAudioGenerator } from '@/modules/assets/infrastructure/audio-generator';
@@ -35,6 +45,54 @@ import {
 } from '@/modules/assets/infrastructure/asset-store';
 
 const PayloadSchema = z.object({ jobId: z.string() });
+
+/**
+ * Cost-aware model resolution for the 'auto (cheapest)' setting: resolves the
+ * sentinel to the concrete model with the lowest credit/token consumption
+ * available to the user. Both lookups are cached (TTL) so per-job resolution
+ * stays cheap, and both fall back to the provider default when they fail —
+ * an auto-selection problem must never fail the generation itself.
+ */
+const AUTO_MODEL_TTL_MS = 10 * 60 * 1000;
+const copilotModelCache = new Map<
+  string,
+  { models: { id: string; multiplier: number | null }[]; at: number }
+>();
+const providerModelCache = new Map<string, { models: { id: string }[]; at: number }>();
+
+const resolveAutoCopilotModel = async (token: string): Promise<string | null> => {
+  const cached = copilotModelCache.get(token);
+  if (cached && Date.now() - cached.at < AUTO_MODEL_TTL_MS) {
+    return pickCheapestModel(cached.models)?.id ?? null;
+  }
+  try {
+    const inspection = await inspectCopilotToken(token);
+    const models = inspection.models.map((m) => ({ id: m.id, multiplier: m.multiplier }));
+    copilotModelCache.set(token, { models, at: Date.now() });
+    return pickCheapestModel(models)?.id ?? null;
+  } catch {
+    // Listing failed (expired token, network): let Copilot pick its default.
+    return null;
+  }
+};
+
+const resolveAutoProviderModel = async (provider: string, apiKey: string): Promise<string> => {
+  const cacheKey = `${provider}:${apiKey.length}:${apiKey.slice(-6)}`;
+  const cached = providerModelCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < AUTO_MODEL_TTL_MS) {
+    return pickCheapestModel(cached.models)?.id ?? DEFAULT_CHEAPEST_MODEL[provider] ?? '';
+  }
+  try {
+    const models = await createProviderModelLister().list(
+      provider as 'anthropic' | 'openai' | 'deepseek' | 'gemini',
+      apiKey,
+    );
+    providerModelCache.set(cacheKey, { models, at: Date.now() });
+    return pickCheapestModel(models)?.id ?? DEFAULT_CHEAPEST_MODEL[provider] ?? '';
+  } catch {
+    return DEFAULT_CHEAPEST_MODEL[provider] ?? '';
+  }
+};
 
 const loadJobRow = (db: Db, jobId: string): Promise<Job | undefined> =>
   db.select().from(job).where(eq(job.id, jobId)).get() as unknown as Promise<Job | undefined>;
@@ -135,13 +193,21 @@ export const createRunJob = (container: StudioContainer) => {
           const githubAccount = await githubStore.findByUser(userId);
           if (!githubAccount) return null; // credential users never use Copilot
           const row = await copilotStore.findByUser(userId);
-          return row ? { token: row.decryptToken(), model: row.modelId } : null;
+          if (!row) return null;
+          // 'auto (cheapest)' resolves to the subscription's cheapest model.
+          const model = isAutoCheapestModel(row.modelId)
+            ? await resolveAutoCopilotModel(row.decryptToken())
+            : row.modelId;
+          return { token: row.decryptToken(), model };
         };
         const resolveProvider = async (userId: string) => {
           const row = await providerStore.findByUser(userId);
-          return row
-            ? { provider: row.provider, apiKey: row.decryptKey(), model: row.model ?? '' }
-            : null;
+          if (!row) return null;
+          const apiKey = row.decryptKey();
+          const model = isAutoCheapestModel(row.model)
+            ? await resolveAutoProviderModel(row.provider, apiKey)
+            : row.model;
+          return { provider: row.provider, apiKey, model: model ?? row.model ?? '' };
         };
         await runAgentGenerationJob({
           contextLoader: createSceneContextLoader(db),
@@ -181,7 +247,9 @@ export const createRunJob = (container: StudioContainer) => {
           workspace: container.workspace,
           queue: container.queue,
           createScene: container.commands.createScene,
+          updateScene: container.commands.updateScene,
           createTrackItem: container.commands.createTrackItem,
+          deleteTrackItem: container.commands.deleteTrackItem,
           resolveRuntime: async (userId: string) => {
             const copilotStore = createCopilotConnectionStore(db);
             const githubStore = createGithubAccountStore(db);
@@ -193,15 +261,23 @@ export const createRunJob = (container: StudioContainer) => {
               const githubAccount = await githubStore.findByUser(userId);
               if (!githubAccount) return null;
               const conn = await copilotStore.findByUser(userId);
-              return conn ? { token: conn.decryptToken(), model: conn.modelId } : null;
+              if (!conn) return null;
+              const token = conn.decryptToken();
+              const model = isAutoCheapestModel(conn.modelId)
+                ? await resolveAutoCopilotModel(token)
+                : conn.modelId;
+              return { token, model };
             };
             const factory = createAgentRuntimeFactory({
               resolveCopilot,
               resolveProvider: async () => {
                 const row = await providerStore.findByUser(userId);
-                return row
-                  ? { provider: row.provider, apiKey: row.decryptKey(), model: row.model ?? '' }
-                  : null;
+                if (!row) return null;
+                const apiKey = row.decryptKey();
+                const model = isAutoCheapestModel(row.model)
+                  ? await resolveAutoProviderModel(row.provider, apiKey)
+                  : row.model;
+                return { provider: row.provider, apiKey, model: model ?? row.model ?? '' };
               },
             });
             return factory(userId);
@@ -240,6 +316,10 @@ export const createRunJob = (container: StudioContainer) => {
     const parsed = PayloadSchema.safeParse(dequeued.data);
     if (!parsed.success) {
       logger.error({ data: dequeued.data }, 'job with invalid payload');
+      const badJobId = (dequeued.data as { jobId?: unknown } | undefined)?.jobId;
+      if (typeof badJobId === 'string') {
+        await container.events.setStatus(badJobId, 'failed', 'The job payload was invalid.');
+      }
       return;
     }
     const row = await loadJobRow(db, parsed.data.jobId);
@@ -247,13 +327,28 @@ export const createRunJob = (container: StudioContainer) => {
       logger.warn({ jobId: parsed.data.jobId }, 'job row missing; skipping');
       return;
     }
-    if (row.status === 'cancelled') return;
+    if (row.status !== 'queued') {
+      // Cancelled before it ran, already finished, or a duplicate queue entry
+      // (recovery re-ensures entries idempotently): its item would hang in
+      // `generating` forever, so release it.
+      if (row.status === 'cancelled') {
+        await releaseItemsOfFailedJob(
+          { db, appendEvent: (jobId, data) => container.events.append(jobId, data) },
+          row.id,
+          row.kind,
+          row.payload,
+          'The job was cancelled before it ran.',
+        );
+      }
+      logger.debug({ jobId: row.id, status: row.status }, 'skipping job entry; not queued');
+      return;
+    }
 
     const emit = (data: { type: string } & Record<string, unknown>) =>
       container.events.append(row.id, data);
 
-    await container.events.setStatus(row.id, 'running');
-    await emit({ type: 'status', status: 'running' });
+    const attempt = await container.events.startAttempt(row.id);
+    await emit({ type: 'status', status: 'running', attempt, maxAttempts: maxJobAttempts() });
 
     const cancelController = new AbortController();
     const cancelTimer = setInterval(() => {
@@ -279,12 +374,45 @@ export const createRunJob = (container: StudioContainer) => {
       if (isJobCancelledError(error) || signal.aborted) {
         await container.events.setStatus(row.id, 'cancelled');
         await emit({ type: 'status', status: 'cancelled' });
+        await releaseItemsOfFailedJob(
+          { db, appendEvent: (jobId, data) => container.events.append(jobId, data) },
+          row.id,
+          row.kind,
+          row.payload,
+          'The job was cancelled while it was running.',
+        );
         return;
       }
       const message = error instanceof Error ? error.message : String(error);
-      logger.error({ jobId: row.id, error: message }, 'job failed');
+      logger.error({ jobId: row.id, error: message, attempt }, 'job failed');
       await container.events.setStatus(row.id, 'failed', message);
-      await emit({ type: 'status', status: 'failed', error: message });
+      await emit({ type: 'status', status: 'failed', error: message, attempt });
+      // Failsafe: whatever crashed, the item must not hang in `generating`.
+      await releaseItemsOfFailedJob(
+        { db, appendEvent: (jobId, data) => container.events.append(jobId, data) },
+        row.id,
+        row.kind,
+        row.payload,
+        message,
+      );
+      // Failed jobs continue — a short delay, then one more attempt. Jobs
+      // that keep failing are quarantined as poison pills by the attempt cap
+      // (see recovery.ts), so one bad job can never block the queue.
+      const outcome = await requeueJob(
+        {
+          db,
+          appendEvent: (jobId, data) => container.events.append(jobId, data),
+          log: (message2, data) => logger.warn(data ?? {}, message2),
+        },
+        { ...row, attempts: attempt },
+        message,
+        2000,
+      );
+      if (outcome === 'poison-pill') {
+        logger.warn({ jobId: row.id, attempts: attempt }, 'job quarantined as poison pill');
+      } else if (outcome === 'requeued') {
+        logger.info({ jobId: row.id, attempts: attempt }, 'job requeued for another attempt');
+      }
     }
   };
 };

@@ -3,6 +3,9 @@ import type { Actor } from '@/shared/types';
 import { err, ok } from 'neverthrow';
 import type { CommandResult } from '@/shared/result';
 import type { JobQueue } from '@/server/jobs/queue';
+import type { Db } from '@/server/db/db';
+import { recoverFailedJobsForUser, type UserRecoveryResult } from '@/server/jobs/recovery';
+import type { JobEventStore } from '@/server/jobs/events';
 import type { SceneRepository } from '@/modules/scenes/application/ports';
 
 import type { JobLookup } from './queries';
@@ -48,6 +51,29 @@ export const cancelJob =
       if (!job) return err(new NotFoundError('job'));
       await deps.queue.cancel(cmd.jobId);
       return ok();
+    } catch (error) {
+      return err(error as DomainError);
+    }
+  };
+
+/**
+ * Continues every failed job of the actor's projects. Jobs already
+ * quarantined as poison pills (attempt budget exhausted) are reported and
+ * skipped — the worker keeps draining everything else.
+ */
+export const recoverFailedJobs =
+  (deps: { db: Db; events: JobEventStore }) =>
+  async (actor: Actor): Promise<CommandResult<{ jobs: UserRecoveryResult[] }>> => {
+    try {
+      const jobs = await recoverFailedJobsForUser(
+        {
+          db: deps.db,
+          appendEvent: (jobId, data) => deps.events.append(jobId, data),
+          log: () => undefined,
+        },
+        actor.userId,
+      );
+      return ok({ jobs });
     } catch (error) {
       return err(error as DomainError);
     }

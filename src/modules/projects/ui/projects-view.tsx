@@ -26,6 +26,8 @@ type NewProjectValues = z.infer<typeof newProjectSchema>;
 
 export function ProjectsView({ userName, projects }: { userName: string; projects: ProjectDTO[] }) {
   const [open, setOpen] = useState(false);
+  const router = useRouter();
+  const queryClient = useQueryClient();
 
   return (
     <main className='mx-auto max-w-6xl p-8'>
@@ -49,8 +51,8 @@ export function ProjectsView({ userName, projects }: { userName: string; project
             aria-label='Sign out'
             onClick={async () => {
               await authClient.signOut();
-              // A full navigation resets the client state (TanStack Query cache included).
-              window.location.assign('/sign-in');
+              queryClient.clear();
+              router.replace('/sign-in');
             }}
           >
             <LogOut />

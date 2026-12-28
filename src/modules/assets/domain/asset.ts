@@ -1,4 +1,4 @@
-import { BadRequestError, NotFoundError } from '@/shared/errors';
+import { BadRequestError } from '@/shared/errors';
 
 /** Asset kinds; must stay in sync with the database enum. */
 export type AssetKind = 'audio' | 'image' | 'video' | 'font';

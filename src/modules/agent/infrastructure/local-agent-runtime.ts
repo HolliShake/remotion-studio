@@ -18,8 +18,6 @@ export const createLocalAgentRuntime = (): AgentRuntime => ({
       yield { type: 'status', message: JSON.stringify(defaultPlan(task.prompt)) };
       return;
     }
-    const itemId = extractItemId(task) ?? 'unknown-item';
-
     yield { type: 'status', message: 'Writing the item component from the prompt template.' };
     if (signal.aborted) return;
 
@@ -54,11 +52,6 @@ const defaultPlan = (prompt: string) => {
     ],
     memoryNotes: 'Plan written by the local default runtime (no model configured).',
   };
-};
-
-const extractItemId = (task: AgentTask): string | null => {
-  const match = task.userPrompt.match(/src\/items\/([0-9a-fA-F-]{36})\//);
-  return match?.[1] ?? null;
 };
 
 const escapeJsx = (text: string): string =>

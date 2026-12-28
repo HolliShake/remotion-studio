@@ -9,6 +9,8 @@ export interface JobEntity {
   status: JobStatus;
   payload: Record<string, unknown>;
   error: string | null;
+  /** Claimed attempts so far; at the cap the job is a poison pill. */
+  attempts: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -25,6 +27,7 @@ export type JobDTO = {
   kind: JobKind;
   status: JobStatus;
   error: string | null;
+  attempts: number;
   createdAt: string;
   updatedAt: string;
 };
@@ -50,6 +53,7 @@ const toJobDTO = (job: JobEntity): JobDTO => ({
   kind: job.kind,
   status: job.status,
   error: job.error,
+  attempts: job.attempts,
   createdAt: job.createdAt.toISOString(),
   updatedAt: job.updatedAt.toISOString(),
 });

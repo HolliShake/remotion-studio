@@ -83,6 +83,12 @@ describe('path traversal guards', () => {
     ).rejects.toThrow(ForbiddenError);
   });
 
+  it('allows directories with file-like extensions inside an item folder', async () => {
+    await expect(
+      container.workspace.createItemDirectory(projectAbsPath, sceneSlug, itemId, 'assets.custom'),
+    ).resolves.toBeUndefined();
+  });
+
   it('rejects moves and deletes that escape the item folder', async () => {
     await expect(
       container.workspace.moveItemPath(projectAbsPath, sceneSlug, itemId, 'a.ts', '../b.ts'),

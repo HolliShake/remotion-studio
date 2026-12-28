@@ -12,11 +12,7 @@ import { saveProviderConfig } from '@/modules/ai-settings/application/commands';
 import { encryptToken, decryptToken } from '@/modules/copilot/infrastructure/copilot-token-cipher';
 import { createAgentRuntimeFactory } from '@/modules/agent/infrastructure/runtime-factory';
 import { generateMcpToken } from '@/modules/ai-settings/infrastructure/ai-settings-repositories';
-import {
-  parsePlan,
-  queueProjectAutopilot,
-  runProjectAutopilot,
-} from '@/modules/autopilot/application/autopilot';
+import { parsePlan, runProjectAutopilot } from '@/modules/autopilot/application/autopilot';
 import { createStudioMcpServer } from '@/modules/mcp/server/studio-mcp-server';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -228,7 +224,9 @@ describe('project autopilot', () => {
       workspace: container.workspace,
       queue: container.queue,
       createScene: container.commands.createScene,
+      updateScene: container.commands.updateScene,
       createTrackItem: container.commands.createTrackItem,
+      deleteTrackItem: container.commands.deleteTrackItem,
       resolveRuntime: async () => planRuntime({ ...validPlan }),
     });
     const result = await autopilot.execute(
@@ -239,13 +237,30 @@ describe('project autopilot', () => {
     );
     expect(result.isOk()).toBe(true);
 
-    // Both planned scenes exist with their items.
+    // Both planned scenes exist with their items, plus the final cut.
     const scenes = await container.queries.listScenes(actor, projectId);
-    expect(scenes.map((s) => s.title).sort()).toEqual(['Opening', 'Product']);
+    expect(scenes.map((s) => s.title).sort()).toEqual(['Final Cut', 'Opening', 'Product']);
     for (const scene of scenes) {
       const timeline = await container.queries.getSceneTimeline(actor, scene.id);
       expect(timeline.tracks.flatMap((t) => t.items).length).toBeGreaterThan(0);
     }
+
+    // The final cut holds every content scene as a scene-reference clip,
+    // back to back — the project's final renderable output.
+    const finalCut = scenes.find((s) => s.title === 'Final Cut');
+    expect(finalCut).toBeDefined();
+    const finalTimeline = await container.queries.getSceneTimeline(actor, finalCut!.id);
+    const refs = finalTimeline.tracks
+      .find((t) => t.type === 'video')!
+      .items.filter((item) => item.refSceneId !== null)
+      .sort((a, b) => a.startFrame - b.startFrame);
+    expect(refs).toHaveLength(2);
+    expect(refs[0]!.startFrame).toBe(0);
+    expect(refs[1]!.startFrame).toBe(refs[0]!.durationInFrames);
+    const contentDurations = scenes
+      .filter((s) => s.title !== 'Final Cut')
+      .reduce((sum, s) => sum + s.durationInFrames, 0);
+    expect(finalCut!.durationInFrames).toBe(contentDurations);
 
     // Generation jobs are queued for every prompt item.
     const jobs = await container.queries.listJobs(actor, projectId, 50);
@@ -272,6 +287,39 @@ describe('project autopilot', () => {
     ).toThrow();
     expect(() => parsePlan('no json here')).toThrow();
   });
+
+  it('rejects label-only item prompts with an actionable error', () => {
+    const labelOnly = {
+      scenes: [
+        {
+          title: 'Intro',
+          durationInFrames: 150,
+          items: [{ trackType: 'video', prompt: 'Intro', startFrame: 0, durationInFrames: 150 }],
+        },
+      ],
+    };
+    expect(() => parsePlan(JSON.stringify(labelOnly))).toThrow(/bare label/);
+    expect(() =>
+      parsePlan(
+        JSON.stringify({
+          ...labelOnly,
+          scenes: [
+            {
+              ...labelOnly.scenes[0]!,
+              items: [
+                {
+                  trackType: 'audio',
+                  prompt: 'Music',
+                  startFrame: 0,
+                  durationInFrames: 150,
+                },
+              ],
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/bare label/);
+  });
 });
 
 const validPlan = {
@@ -281,8 +329,20 @@ const validPlan = {
       description: 'Neon logo',
       durationInFrames: 150,
       items: [
-        { trackType: 'video', prompt: 'Neon logo reveal', startFrame: 0, durationInFrames: 150 },
-        { trackType: 'audio', prompt: 'Rising synth bed', startFrame: 0, durationInFrames: 150 },
+        {
+          trackType: 'video',
+          prompt:
+            'Neon wireframe logo reveal: the word PULSE draws itself in magenta over cyan trails, springs to solid white, settles with a soft bloom.',
+          startFrame: 0,
+          durationInFrames: 150,
+        },
+        {
+          trackType: 'audio',
+          prompt:
+            'Rising synth bed with a low sub pulse, arpeggios brighten toward the drop, sidechained under the voice.',
+          startFrame: 0,
+          durationInFrames: 150,
+        },
       ],
     },
     {
@@ -290,7 +350,13 @@ const validPlan = {
       description: 'Product beauty shot',
       durationInFrames: 150,
       items: [
-        { trackType: 'video', prompt: 'Product on pedestal', startFrame: 0, durationInFrames: 150 },
+        {
+          trackType: 'video',
+          prompt:
+            'Product on a dark pedestal, magenta rim light sweeps across the body, slow orbit, specular glints synced to the beat.',
+          startFrame: 0,
+          durationInFrames: 150,
+        },
       ],
     },
   ],
@@ -354,6 +420,34 @@ describe('built-in MCP server', () => {
       arguments: { projectId: 'does-not-exist' },
     });
     expect(unknown.isError).toBe(true);
+
+    const scene = await client.callTool({
+      name: 'create_scene',
+      arguments: { projectId: mcpProjectId, title: 'MCP Scene', durationInFrames: 300 },
+    });
+    const sceneText = (scene.content as { type: string; text: string }[])[0]?.text ?? '';
+    const { sceneId } = JSON.parse(sceneText) as { sceneId: string };
+
+    // A bare label is refused with guidance, not stored as an empty clip.
+    const labelOnly = await client.callTool({
+      name: 'create_track_item',
+      arguments: { sceneId, trackType: 'video', prompt: 'Intro' },
+    });
+    expect(labelOnly.isError).toBe(true);
+    expect((labelOnly.content as { type: string; text: string }[])[0]?.text).toMatch(
+      /bare label, not a creative brief/,
+    );
+
+    const briefed = await client.callTool({
+      name: 'create_track_item',
+      arguments: {
+        sceneId,
+        trackType: 'video',
+        prompt:
+          'Bold opening title: the words MADE OVER MCP slide in from the left with spring easing, cyan on near-black, subtle grain, holds center.',
+      },
+    });
+    expect(briefed.isError).toBeFalsy();
 
     await client.close();
   });

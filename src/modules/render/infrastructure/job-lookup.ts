@@ -11,6 +11,7 @@ const toEntity = (row: typeof job.$inferSelect): JobEntity => ({
   status: row.status as JobStatus,
   payload: (row.payload ?? {}) as Record<string, unknown>,
   error: row.error,
+  attempts: row.attempts,
   createdAt: row.createdAt,
   updatedAt: row.updatedAt,
 });

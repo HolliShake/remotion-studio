@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, sql } from 'drizzle-orm';
 import { job, jobEvent, type JobStatus } from '@/server/db/schema';
 import type { Db } from '@/server/db/db';
 
@@ -27,7 +27,11 @@ export interface JobEventStore {
     limit?: number,
   ): Promise<ProjectJobEventRow[]>;
   setStatus(jobId: string, status: JobStatus, error?: string): Promise<void>;
+  /** Claims the job for a run: marks it `running` and counts one attempt. */
+  startAttempt(jobId: string): Promise<number>;
   getStatus(jobId: string): Promise<JobStatus | undefined>;
+  /** Current status and attempt count — polled by job event streams. */
+  getState(jobId: string): Promise<{ status: JobStatus; attempts: number } | undefined>;
   isCancelled(jobId: string): Promise<boolean>;
 }
 
@@ -75,9 +79,27 @@ export const createJobEventStore = (db: Db): JobEventStore => ({
       .set({ status, ...(error !== undefined ? { error } : {}) })
       .where(eq(job.id, jobId));
   },
+  startAttempt: async (jobId) => {
+    const rows = await db
+      .update(job)
+      .set({ status: 'running', attempts: sql`${job.attempts} + 1`, updatedAt: new Date() })
+      .where(eq(job.id, jobId))
+      .returning({ attempts: job.attempts });
+    // The claim is best-effort for rows deleted mid-run; report a first attempt.
+    return rows[0]?.attempts ?? 1;
+  },
   getStatus: async (jobId) => {
     const row = await db.select({ status: job.status }).from(job).where(eq(job.id, jobId)).get();
     return row?.status;
+  },
+  getState: async (jobId) => {
+    const row = await db
+      .select({ status: job.status, attempts: job.attempts })
+      .from(job)
+      .where(eq(job.id, jobId))
+      .get();
+    if (!row) return undefined;
+    return { status: row.status as JobStatus, attempts: row.attempts };
   },
   isCancelled: async (jobId) => {
     const status = await createJobEventStore(db).getStatus(jobId);

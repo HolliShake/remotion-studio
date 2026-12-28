@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm';
 import type { Db } from '@/server/db/db';
 import { asset, project, scene, track, trackItem, trackItemAsset } from '@/server/db/schema';
-import type { SceneContext, SceneContextLoader } from '../application/ports';
+import type { SceneContextLoader } from '../application/ports';
 
 /**
  * Loads everything a generation job needs: the item, its scene and project,

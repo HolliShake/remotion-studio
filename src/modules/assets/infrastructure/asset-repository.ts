@@ -9,7 +9,6 @@ import {
   trackItemAsset,
   type Asset,
 } from '@/server/db/schema';
-import type { Actor } from '@/shared/types';
 import type { AssetEntity } from '../domain/asset';
 import type { AssetRepository, CreateAssetInput } from '../application/ports';
 

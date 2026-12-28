@@ -246,6 +246,8 @@ export const job = sqliteTable(
       .default('queued'),
     payload: text('payload', { mode: 'json' }).notNull(),
     error: text('error'),
+    /** Times the job has been claimed by the worker; caps retries (poison pill). */
+    attempts: integer('attempts').notNull().default(0),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },

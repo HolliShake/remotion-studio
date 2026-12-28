@@ -2,11 +2,29 @@
 
 A local-first AI video studio built exactly on the _AI Remotion studio implementation plan_: **the database owns the timeline and the AI writes only the code for individual track items** — dragging or resizing an item never needs a model call.
 
+[![Projects](docs/screenshots/projects.png)](docs/screenshots/projects.png)
+
 - **Processes:** Next.js 16.5 (App Router, strict TypeScript) + one Node worker (agent, preview, render)
 - **Video:** Remotion 4.0.551, all `remotion` / `@remotion/*` packages pinned to one exact version
 - **Agent:** GitHub Copilot SDK first, AI SDK 7 with Anthropic/OpenAI/DeepSeek/Gemini adapters, plus a deterministic local runtime — all behind one `AgentRuntime` port
 - **Database:** SQLite (`better-sqlite3`) + Drizzle, Better Auth for accounts, `liteque` for the job queue
 - **State:** TanStack Query for server data, Zustand only for UI state (playhead, zoom, selection)
+
+## Screenshots
+
+| The studio — timeline, preview, prompt panel                          | Orchestrator activity — thinking, editing, milestones                                 |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| [![Studio](docs/screenshots/studio.png)](docs/screenshots/studio.png) | [![Activity](docs/screenshots/activity-feed.png)](docs/screenshots/activity-feed.png) |
+
+| Generated code viewer                                                         | Project prompt · memory.md · Autopilot                                                        |
+| ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| [![Code](docs/screenshots/code-viewer.png)](docs/screenshots/code-viewer.png) | [![Project prompt](docs/screenshots/project-prompt.png)](docs/screenshots/project-prompt.png) |
+
+| AI settings — bring your own key                                                     |     |
+| ------------------------------------------------------------------------------------ | --- |
+| [![AI settings](docs/screenshots/ai-settings.png)](docs/screenshots/ai-settings.png) |     |
+
+All screenshots are real captures from the running app (demo project, local runtime) and live in [`docs/screenshots/`](docs/screenshots/).
 
 ## Quick start
 
@@ -83,6 +101,9 @@ A user's own connection always takes precedence over the server's `AGENT_RUNTIME
 - **Assets:** uploads validated by magic bytes (`file-type`), audio duration probed (`music-metadata`), size cap, SVG/unknown types rejected; prompt mentions stored as `@[name](asset:<id>)` with a join table rewritten in one transaction; deleting a mentioned asset is blocked with a usage list.
 - **Rendering:** `bundle()` + `selectComposition()` + `renderMedia()` in the worker, one render at a time, progress via job events; whole-project export renders a generated composition that plays the scenes in `position` order (same fps required).
 - **SSE:** `/api/jobs/:id/events` with better-sse, resuming from `Last-Event-ID`, job → project → owner checked before streaming.
+- **Live studio (no refreshes):** the studio subscribes to the project's SSE event stream the whole time it is open; when any job reaches a terminal state, every affected query (scenes, timelines, scene files, assets) is invalidated and refetched, a finished preview build reloads the player iframe by itself, and refocusing the tab refetches stale data.
+- **Poison pill + job recovery:** every job owns an attempt budget (`JOB_MAX_ATTEMPTS`, default 3). Failed jobs are retried automatically; jobs that keep failing — or keep crashing the worker — hit the cap and are quarantined as a _poison pill_ so one bad job can never block the queue. On boot, crashed `running` jobs are resumed (or quarantined at the cap), failed jobs within the budget are requeued, every pending job is guaranteed a queue entry (idempotency-keyed, safe to repeat), and items stuck in `generating` are released. `POST /api/jobs/recover` continues every failed job of the signed-in user's projects; the activity feed shows `Failed — retrying (attempt 2 of 3)` and `Poison pill · quarantined` milestones.
+- **Modern thin scrollbars:** slim, rounded, theme-tinted scrollbars everywhere (transparent track, floating thumb that brightens on hover and tints with the primary color while dragging).
 
 ## Project layout
 
@@ -109,6 +130,14 @@ The database uses `studio.db`; liteque keeps its own `studio.db.queue.db` beside
 
 - Generated code is typechecked, import-restricted, previewed in a sandboxed iframe on a separate origin and committed to per-project git. **For hosting beyond your own team, run the typecheck/bundle/render steps in a container without secrets and network** (the plan's Phase 6 hardening) and re-check the Remotion license.
 - The server is local-only; all state-changing API routes check `Origin`; CSP and security headers are set in `next.config.ts`.
+
+## Production notes
+
+- **Set `BETTER_AUTH_SECRET`** before going live (≥32 random chars; both the app and the worker must share it — it also signs the preview URLs). The worker logs a loud error in production when it still sees the development default.
+- **Run the production build:** `pnpm build && pnpm start` plus `pnpm worker` (or the system install above). The worker applies database migrations on boot and runs recovery before consuming the queue.
+- **Graceful shutdown:** `SIGINT`/`SIGTERM` stop the worker's polling and let the in-flight job finish (15 s cap). If the process dies anyway, boot recovery resumes interrupted jobs.
+- **Retries are bounded:** tune `JOB_MAX_ATTEMPTS` per deployment; poison-pill quarantines are visible in the job error and the activity feed.
+- Close registration with `ALLOW_SIGNUP=false` once your account exists.
 
 ## Remotion license
 
