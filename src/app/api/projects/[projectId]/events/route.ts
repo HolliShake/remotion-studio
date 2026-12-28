@@ -20,8 +20,15 @@ export async function GET(
   }
 
   const sse = new Session(request, { keepAlive: 15000 });
+  const hasResumeId = Number.isFinite(Number.parseInt(sse.lastId, 10));
   let afterSeq = Number.parseInt(sse.lastId, 10);
   if (!Number.isFinite(afterSeq) || afterSeq < 0) afterSeq = 0;
+  if (!hasResumeId) {
+    // A fresh connection starts at the most recent events, not at the
+    // project's oldest: the feed must show what is happening NOW.
+    const latest = await container.events.latestSeq(projectId);
+    afterSeq = Math.max(0, latest - 199);
+  }
 
   // better-sse only flips `isConnected` inside initialize() on setImmediate
   // after construction — a `while (sse.isConnected)` loop started in the same

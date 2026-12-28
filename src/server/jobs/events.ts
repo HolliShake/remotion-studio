@@ -26,6 +26,8 @@ export interface JobEventStore {
     afterSeq: number,
     limit?: number,
   ): Promise<ProjectJobEventRow[]>;
+  /** The newest event sequence of a project (0 when it has none). */
+  latestSeq(projectId: string): Promise<number>;
   setStatus(jobId: string, status: JobStatus, error?: string): Promise<void>;
   /** Claims the job for a run: marks it `running` and counts one attempt. */
   startAttempt(jobId: string): Promise<number>;
@@ -72,6 +74,15 @@ export const createJobEventStore = (db: Db): JobEventStore => ({
       data: row.data as JobEventData,
       payload: (row.payload ?? {}) as Record<string, unknown>,
     }));
+  },
+  latestSeq: async (projectId) => {
+    const rows = await db
+      .select({ seq: sql<number>`max(${jobEvent.seq})` })
+      .from(jobEvent)
+      .innerJoin(job, eq(jobEvent.jobId, job.id))
+      .where(eq(job.projectId, projectId))
+      .all();
+    return rows[0]?.seq ?? 0;
   },
   setStatus: async (jobId, status, error) => {
     await db

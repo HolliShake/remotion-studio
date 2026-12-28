@@ -122,7 +122,7 @@ describe('orchestrator activity display', () => {
     );
   });
 
-  it('labels jobs by kind and keeps the running job active', () => {
+  it('shows one card per job that updates in place — no card keeps spinning after the job ends', () => {
     const entries = buildActivityEntries([
       { ...base, type: 'status', status: 'running', runtime: 'copilot/gpt-5' },
       { ...base, type: 'status', status: 'succeeded' },
@@ -134,19 +134,85 @@ describe('orchestrator activity display', () => {
         message: 'Exporting 2 scenes.',
       },
     ]);
-    const jobs = entries
-      .map((entry, index) => (entry.kind === 'job' ? { entry, index } : null))
-      .filter(
-        (item): item is { entry: Extract<ActivityEntry, { kind: 'job' }>; index: number } =>
-          item !== null,
-      )
-      .map(({ entry }) => entry);
-    expect(jobs.map((job) => job.label)).toEqual(['Generating clip · copilot/gpt-5', 'Done']);
-    expect(jobs[0]?.state).toBe('active');
-    expect(jobs[1]?.state).toBe('ok');
+    const jobs = entries.filter(
+      (entry): entry is Extract<ActivityEntry, { kind: 'job' }> => entry.kind === 'job',
+    );
+    // One card per job, in its final state — the earlier "running" card was
+    // updated, not left behind with a spinner.
+    expect(jobs.map((job) => job.jobId)).toEqual(['job-1']);
+    expect(jobs[0]?.label).toBe('Done');
+    expect(jobs[0]?.state).toBe('ok');
     expect(entries.map((entry) => (entry.kind === 'milestone' ? entry.label : null))).toContain(
       'Exporting 2 scenes.',
     );
+  });
+
+  it('resolves active milestones and thinking when the job reaches a terminal state', () => {
+    const entries = buildActivityEntries([
+      { ...base, type: 'status', status: 'running' },
+      { ...base, type: 'repair-attempt', attempt: 1, max: 3 },
+      { ...base, type: 'agent-message', message: 'Thinking out loud.' },
+      { ...base, type: 'status', status: 'failed', error: 'boom' },
+    ]);
+    const milestones = entries.filter(
+      (entry): entry is Extract<ActivityEntry, { kind: 'milestone' }> => entry.kind === 'milestone',
+    );
+    expect(milestones.map(({ state }) => state)).toEqual(['error']);
+    const thinking = entryOf(entries, 'thinking');
+    expect(thinking.active).toBe(false); // the shimmer stops with the job
+    const job = entries.find(
+      (entry): entry is Extract<ActivityEntry, { kind: 'job' }> => entry.kind === 'job',
+    );
+    expect(job?.state).toBe('error');
+    expect(job?.label).toBe('Failed: boom');
+  });
+
+  it('labels a cancelled job without pretending it failed', () => {
+    const entries = buildActivityEntries([
+      { ...base, type: 'status', status: 'running' },
+      { ...base, type: 'status', status: 'cancelled' },
+    ]);
+    const job = entries.find(
+      (entry): entry is Extract<ActivityEntry, { kind: 'job' }> => entry.kind === 'job',
+    );
+    expect(job?.label).toBe('Cancelled');
+    expect(job?.state).toBe('error');
+  });
+
+  it('interleaves verbose worker, command and status logs only when asked', () => {
+    const events = [
+      { ...base, type: 'worker-start', kind: 'agent', attempt: 1, maxAttempts: 3 },
+      { ...base, type: 'status', status: 'running' },
+      {
+        ...base,
+        type: 'command',
+        command: 'tsc --noEmit scenes/intro/src',
+        durationMs: 812,
+        ok: true,
+      },
+      {
+        ...base,
+        type: 'worker-finish',
+        kind: 'agent',
+        status: 'succeeded',
+        durationMs: 9500,
+      },
+    ];
+    const quiet = buildActivityEntries(events);
+    expect(quiet.filter((entry) => entry.kind === 'log')).toEqual([]);
+
+    const verbose = buildActivityEntries(events, { verbose: true });
+    const logs = verbose.filter(
+      (entry): entry is Extract<ActivityEntry, { kind: 'log' }> => entry.kind === 'log',
+    );
+    expect(logs.map(({ category }) => category)).toEqual(['worker', 'status', 'command', 'worker']);
+    expect(logs[0]?.text).toContain('claimed agent job · attempt 1/3');
+    expect(logs[1]?.text).toContain('status ▸ running');
+    expect(logs[2]?.text).toContain('tsc --noEmit');
+    expect(logs[2]?.text).toContain('812ms');
+    expect(logs[3]?.text).toContain('succeeded');
+    expect(logs[3]?.text).toContain('9.5s');
+    expect(logs[3]?.state).toBe('ok');
   });
 
   it('shows preview build phases and keeps only the latest consecutive module update', () => {

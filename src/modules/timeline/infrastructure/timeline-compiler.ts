@@ -137,6 +137,26 @@ export const createTimelineService = (deps: {
       );
     }
 
+    // A `ready` item whose component file is gone is an inconsistent state
+    // (e.g. a workspace rollback raced an earlier generation). Never render
+    // a misleading "Ready" placeholder: demote the item to `stale` so the
+    // timeline says what is true and the UI asks for a regeneration.
+    const missingEntryItems = sceneItems.filter(
+      (item) =>
+        item.source === 'prompt' && item.status === 'ready' && entryExists.get(item.id) === false,
+    );
+    for (const item of missingEntryItems) {
+      entryExists.set(item.id, false);
+      await db
+        .update(trackItem)
+        .set({ status: 'stale', updatedAt: new Date() })
+        .where(eq(trackItem.id, item.id))
+        .catch(() => undefined);
+      // The in-memory row follows, so this compile's placeholder already
+      // tells the truth ("Stale — regenerate") instead of "Ready".
+      item.status = 'stale';
+    }
+
     const identifier = (prefix: string, id: string) => `${prefix}_${id.replace(/-/g, '_')}`;
 
     const remotionImports = new Set<string>(['AbsoluteFill', 'Sequence']);
@@ -381,18 +401,21 @@ export const createTimelineService = (deps: {
       ]);
     },
 
-    async compile(sceneId): Promise<Result<void, DomainError>> {
+    async compile(sceneId, options): Promise<Result<void, DomainError>> {
       try {
         const loaded = await loadScene(sceneId);
         if (!loaded) return err(new NotFoundError('scene'));
         const result = await compileScene(loaded, 0, new Set());
         if (result.isErr()) return result;
-        // The preview iframe is rebuilt by the worker for every change.
-        await queue.enqueue({
-          projectId: loaded.projectId,
-          kind: 'preview',
-          payload: { sceneId },
-        });
+        // The preview iframe is rebuilt by the worker for every change —
+        // unless the caller is the preview job itself (self-repair).
+        if (options?.enqueuePreview !== false) {
+          await queue.enqueue({
+            projectId: loaded.projectId,
+            kind: 'preview',
+            payload: { sceneId },
+          });
+        }
         return ok();
       } catch (error) {
         return err(error as DomainError);

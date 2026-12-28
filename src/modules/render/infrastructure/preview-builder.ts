@@ -3,7 +3,7 @@ import path from 'node:path';
 import { build, type Plugin } from 'esbuild';
 import type { PreviewBuilder } from '../application/ports';
 
-const ALLOWED_PACKAGES = ['remotion', 'react', 'react-dom'];
+const ALLOWED_PACKAGES = ['remotion', 'react', 'react-dom', 'three', '@react-three/fiber'];
 
 /**
  * Rejects imports outside the allowed package list — but only for imports
@@ -26,7 +26,7 @@ const createImportGuard = (projectRoot: string): Plugin => ({
       return {
         errors: [
           {
-            text: `Import "${spec}" is not allowed in preview bundles. Only remotion, @remotion/*, react and relative files can be imported.`,
+            text: `Import "${spec}" is not allowed in preview bundles. Only remotion, @remotion/*, react, three, @react-three/fiber and relative files can be imported.`,
           },
         ],
       };

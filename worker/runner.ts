@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { DequeuedJob } from 'liteque';
-import { job, project, scene, type Job } from '@/server/db/schema';
+import { job, project, scene, track, trackItem, type Job } from '@/server/db/schema';
 import type { Db } from '@/server/db/db';
 import type { LitequePayload } from '@/server/jobs/queue';
 import { isJobCancelledError } from '@/server/jobs/cancelled';
@@ -17,6 +17,7 @@ import { createAgentRuntimeFactory } from '@/modules/agent/infrastructure/runtim
 import { runAgentGenerationJob } from '@/modules/agent/application/orchestrator';
 import { runAudioGenerationJob } from '@/modules/agent/application/audio-job';
 import { createPreviewBuilder } from '@/modules/render/infrastructure/preview-builder';
+import { TrackItem } from '@/modules/timeline/domain/track-item';
 import { saveItemStateUnscoped } from '@/modules/timeline/infrastructure/track-item-repository';
 import { createCopilotConnectionStore } from '@/modules/copilot/infrastructure/copilot-connection-store';
 import { runProjectAutopilot } from '@/modules/autopilot/application/autopilot';
@@ -97,6 +98,86 @@ const resolveAutoProviderModel = async (provider: string, apiKey: string): Promi
 const loadJobRow = (db: Db, jobId: string): Promise<Job | undefined> =>
   db.select().from(job).where(eq(job.id, jobId)).get() as unknown as Promise<Job | undefined>;
 
+/** UUIDs of item folders referenced in a build/render error message. */
+const itemIdsInErrorMessage = (message: string): string[] => {
+  const ids = new Set<string>();
+  const pattern = /items\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/g;
+  for (const match of message.matchAll(pattern)) ids.add(match[1]!);
+  return [...ids];
+};
+
+/**
+ * Best-effort scene scope (for the activity feed's filters) from a job
+ * payload: the scene of an item job, or the scene of a preview job.
+ */
+const scopeOfJobPayload = async (
+  db: Db,
+  payload: Record<string, unknown>,
+): Promise<{ sceneId?: string; itemId?: string }> => {
+  if (typeof payload.itemId === 'string') {
+    const itemRow = await db
+      .select({ trackId: trackItem.trackId })
+      .from(trackItem)
+      .where(eq(trackItem.id, payload.itemId))
+      .get();
+    if (!itemRow) return { itemId: payload.itemId };
+    const trackRow = await db
+      .select({ sceneId: track.sceneId })
+      .from(track)
+      .where(eq(track.id, itemRow.trackId))
+      .get();
+    return { itemId: payload.itemId, sceneId: trackRow?.sceneId };
+  }
+  if (typeof payload.sceneId === 'string') return { sceneId: payload.sceneId };
+  return {};
+};
+
+/**
+ * Quarantines an item whose generated component breaks the scene build:
+ * whatever its status, a component that cannot bundle must not keep the
+ * whole scene's preview hostage. The item is demoted to `failed`, its
+ * broken source folder is removed (git history keeps the last good
+ * version) and the timeline rebuilds it as a placeholder until the user
+ * regenerates it.
+ */
+const quarantineBrokenItem = async (
+  deps: {
+    db: Db;
+    workspace: StudioContainer['workspace'];
+    appendEvent: (jobId: string, data: { type: string } & Record<string, unknown>) => Promise<void>;
+  },
+  jobId: string,
+  itemId: string,
+  reason: string,
+): Promise<boolean> => {
+  const { db, workspace } = deps;
+  const itemRow = await db.select().from(trackItem).where(eq(trackItem.id, itemId)).get();
+  if (!itemRow || itemRow.source !== 'prompt') return false;
+  await saveItemStateUnscoped(db, TrackItem.from(itemRow).markFailed().snapshot);
+  const trackRow = await db
+    .select({ sceneId: track.sceneId })
+    .from(track)
+    .where(eq(track.id, itemRow.trackId))
+    .get();
+  if (trackRow) {
+    const sceneRow = await db
+      .select({
+        slug: scene.slug,
+        projectId: scene.projectId,
+        projectAbsPath: project.projectAbsPath,
+      })
+      .from(scene)
+      .innerJoin(project, eq(scene.projectId, project.id))
+      .where(eq(scene.id, trackRow.sceneId))
+      .get();
+    if (sceneRow) {
+      await workspace.deleteItemFolder(sceneRow.projectAbsPath, sceneRow.slug, itemId);
+    }
+  }
+  await deps.appendEvent(jobId, { type: 'item-failed', itemId, error: reason });
+  return true;
+};
+
 /**
  * The worker's job dispatcher. It reuses the same handlers as the web app;
  * ownership is rechecked when the job runs, not only when queued.
@@ -123,23 +204,103 @@ export const createRunJob = (container: StudioContainer) => {
           .where(eq(scene.id, sceneId))
           .get();
         if (!sceneRow) throw new Error('The scene no longer exists.');
-        await emit({ type: 'build', message: 'Building the preview bundle.' });
-        await createPreviewBuilder().build(
-          {
-            sceneId: sceneRow.scene.id,
-            projectId: sceneRow.scene.projectId,
-            projectAbsPath: sceneRow.projectAbsPath,
-            slug: sceneRow.scene.slug,
-            fps: sceneRow.scene.fps,
-            width: sceneRow.scene.width,
-            height: sceneRow.scene.height,
-            durationInFrames: sceneRow.scene.durationInFrames,
-          },
-          async (message) => emit({ type: 'build-progress', message }),
-        );
+        const slug = sceneRow.scene.slug;
+        const buildScene = async (): Promise<void> => {
+          const startedAt = Date.now();
+          const command = `esbuild bundle scenes/${slug} -> .preview/${sceneId}`;
+          try {
+            await createPreviewBuilder().build(
+              {
+                sceneId: sceneRow.scene.id,
+                projectId: sceneRow.scene.projectId,
+                projectAbsPath: sceneRow.projectAbsPath,
+                slug,
+                fps: sceneRow.scene.fps,
+                width: sceneRow.scene.width,
+                height: sceneRow.scene.height,
+                durationInFrames: sceneRow.scene.durationInFrames,
+              },
+              async (message) => emit({ type: 'build-progress', message, sceneId }),
+            );
+            await emit({
+              type: 'command',
+              command,
+              durationMs: Date.now() - startedAt,
+              ok: true,
+              sceneId,
+            });
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            await emit({
+              type: 'command',
+              command,
+              durationMs: Date.now() - startedAt,
+              ok: false,
+              error: message,
+              sceneId,
+            });
+            throw error;
+          }
+        };
+        await emit({ type: 'build', message: 'Building the preview bundle.', sceneId });
+        try {
+          await buildScene();
+        } catch (firstError) {
+          // Self-repair 1: the timeline may be stale or hand-broken — rebuild
+          // it from the database (the source of truth) and try again.
+          const firstMessage =
+            firstError instanceof Error ? firstError.message : String(firstError);
+          await emit({
+            type: 'build-repair',
+            message: `The preview build failed; recompiling the timeline from the database and retrying. (${firstMessage.split('\n')[0]})`,
+            sceneId,
+          });
+          const recompiled = await container.timeline.compile(sceneId, { enqueuePreview: false });
+          if (recompiled.isErr()) {
+            throw new Error(
+              `The preview repair could not recompile the timeline: ${recompiled.error.message}`,
+            );
+          }
+          try {
+            await buildScene();
+          } catch (secondError) {
+            // Self-repair 2: one broken item component must not hold the
+            // whole scene hostage — quarantine it (placeholder until
+            // regenerated) and rebuild so the scene keeps playing.
+            const secondMessage =
+              secondError instanceof Error ? secondError.message : String(secondError);
+            const brokenItemIds = itemIdsInErrorMessage(secondMessage);
+            if (brokenItemIds.length === 0) throw secondError;
+            await emit({
+              type: 'build-repair',
+              message: `A generated component breaks the bundle — quarantining ${brokenItemIds.length} item(s) and rebuilding without them.`,
+              sceneId,
+            });
+            for (const itemId of brokenItemIds) {
+              await quarantineBrokenItem(
+                {
+                  db,
+                  workspace: container.workspace,
+                  appendEvent: (jobId, data) => container.events.append(jobId, data),
+                },
+                row.id,
+                itemId,
+                'Its component failed to bundle and was quarantined; regenerate the item.',
+              );
+            }
+            const rebuilt = await container.timeline.compile(sceneId, { enqueuePreview: false });
+            if (rebuilt.isErr()) {
+              throw new Error(
+                `The preview repair could not recompile the timeline: ${rebuilt.error.message}`,
+              );
+            }
+            await buildScene();
+          }
+        }
         await emit({
           type: 'build-complete',
           message: `Preview bundle ready · ${sceneRow.scene.title}`,
+          sceneId,
         });
         return;
       }
@@ -150,6 +311,24 @@ export const createRunJob = (container: StudioContainer) => {
         const emitProgress = (value: number) => {
           void emit({ type: 'render-progress', value: Math.round(value * 100) });
         };
+        /** Renders with a timed command log entry for the verbose feed. */
+        const renderWithLog = async <T>(command: string, fn: () => Promise<T>): Promise<T> => {
+          const startedAt = Date.now();
+          try {
+            const result = await fn();
+            await emit({ type: 'command', command, durationMs: Date.now() - startedAt, ok: true });
+            return result;
+          } catch (error) {
+            await emit({
+              type: 'command',
+              command,
+              durationMs: Date.now() - startedAt,
+              ok: false,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            throw error;
+          }
+        };
 
         if (scope === 'scene') {
           const sceneId = z.string().parse(payload.sceneId);
@@ -158,12 +337,40 @@ export const createRunJob = (container: StudioContainer) => {
           await emit({
             type: 'render-start',
             message: `Rendering scene "${sceneRow.scene.title}".`,
+            sceneId,
           });
-          const output = await renderer.renderScene({
-            projectAbsPath: sceneRow.projectAbsPath,
-            scene: toSceneInput(sceneRow.scene, sceneRow.projectAbsPath),
-            onProgress: emitProgress,
-          });
+          const command = `remotion render scenes/${sceneRow.scene.slug} --codec=h264`;
+          const renderOnce = () =>
+            renderWithLog(command, () =>
+              renderer.renderScene({
+                projectAbsPath: sceneRow.projectAbsPath,
+                scene: toSceneInput(sceneRow.scene, sceneRow.projectAbsPath),
+                onProgress: emitProgress,
+              }),
+            );
+          let output: string;
+          try {
+            output = await renderOnce();
+          } catch (error) {
+            // Self-repair: a stale or broken timeline is the most common
+            // render failure — recompile from the database and retry once.
+            await emit({
+              type: 'render-repair',
+              message: `The render failed; recompiling the timeline and retrying once. (${
+                (error instanceof Error ? error.message : String(error)).split('\n')[0]
+              })`,
+              sceneId,
+            });
+            const recompiled = await container.timeline.compile(sceneId, {
+              enqueuePreview: false,
+            });
+            if (recompiled.isErr()) {
+              throw new Error(
+                `The render repair could not recompile the timeline: ${recompiled.error.message}`,
+              );
+            }
+            output = await renderOnce();
+          }
           await emit({ type: 'render-done', output, fileName: pathBaseName(output) });
           return;
         }
@@ -175,11 +382,37 @@ export const createRunJob = (container: StudioContainer) => {
           await db.select().from(scene).where(eq(scene.projectId, projectId)).all()
         ).sort((a, b) => a.position - b.position);
         await emit({ type: 'render-start', message: `Exporting ${scenes.length} scenes.` });
-        const output = await renderer.renderProject({
-          projectAbsPath: projectRow.projectAbsPath,
-          scenes: scenes.map((sceneRow) => toSceneInput(sceneRow, projectRow.projectAbsPath)),
-          onProgress: emitProgress,
-        });
+        const command = `remotion render project (${scenes.length} scenes) --codec=h264`;
+        const renderOnce = () =>
+          renderWithLog(command, () =>
+            renderer.renderProject({
+              projectAbsPath: projectRow.projectAbsPath,
+              scenes: scenes.map((sceneRow) => toSceneInput(sceneRow, projectRow.projectAbsPath)),
+              onProgress: emitProgress,
+            }),
+          );
+        let output: string;
+        try {
+          output = await renderOnce();
+        } catch (error) {
+          await emit({
+            type: 'render-repair',
+            message: `The export failed; recompiling every timeline and retrying once. (${
+              (error instanceof Error ? error.message : String(error)).split('\n')[0]
+            })`,
+          });
+          for (const sceneRow of scenes) {
+            const recompiled = await container.timeline.compile(sceneRow.id, {
+              enqueuePreview: false,
+            });
+            if (recompiled.isErr()) {
+              throw new Error(
+                `The export repair could not recompile scene ${sceneRow.slug}: ${recompiled.error.message}`,
+              );
+            }
+          }
+          output = await renderOnce();
+        }
         await emit({ type: 'render-done', output, fileName: pathBaseName(output) });
         return;
       }
@@ -354,7 +587,18 @@ export const createRunJob = (container: StudioContainer) => {
     const emit = (data: { type: string } & Record<string, unknown>) =>
       container.events.append(row.id, data);
 
+    // Verbose worker log: this run's scope (for the activity feed filters)
+    // and duration, bookended by worker-start / worker-finish events.
+    const claimedAt = Date.now();
+    const scope = await scopeOfJobPayload(db, (row.payload ?? {}) as Record<string, unknown>);
     const attempt = await container.events.startAttempt(row.id);
+    await emit({
+      type: 'worker-start',
+      kind: row.kind,
+      attempt,
+      maxAttempts: maxJobAttempts(),
+      ...scope,
+    });
     await emit({ type: 'status', status: 'running', attempt, maxAttempts: maxJobAttempts() });
 
     const cancelController = new AbortController();
@@ -372,15 +616,36 @@ export const createRunJob = (container: StudioContainer) => {
       if (signal.aborted && (await isCancelled())) {
         await container.events.setStatus(row.id, 'cancelled');
         await emit({ type: 'status', status: 'cancelled' });
+        await emit({
+          type: 'worker-finish',
+          kind: row.kind,
+          status: 'cancelled',
+          durationMs: Date.now() - claimedAt,
+          ...scope,
+        });
         return;
       }
       await container.events.setStatus(row.id, 'succeeded');
       await emit({ type: 'status', status: 'succeeded' });
+      await emit({
+        type: 'worker-finish',
+        kind: row.kind,
+        status: 'succeeded',
+        durationMs: Date.now() - claimedAt,
+        ...scope,
+      });
     } catch (error) {
       clearInterval(cancelTimer);
       if (isJobCancelledError(error) || signal.aborted) {
         await container.events.setStatus(row.id, 'cancelled');
         await emit({ type: 'status', status: 'cancelled' });
+        await emit({
+          type: 'worker-finish',
+          kind: row.kind,
+          status: 'cancelled',
+          durationMs: Date.now() - claimedAt,
+          ...scope,
+        });
         await releaseItemsOfFailedJob(
           { db, appendEvent: (jobId, data) => container.events.append(jobId, data) },
           row.id,
@@ -394,6 +659,13 @@ export const createRunJob = (container: StudioContainer) => {
       logger.error({ jobId: row.id, error: message, attempt }, 'job failed');
       await container.events.setStatus(row.id, 'failed', message);
       await emit({ type: 'status', status: 'failed', error: message, attempt });
+      await emit({
+        type: 'worker-finish',
+        kind: row.kind,
+        status: 'failed',
+        durationMs: Date.now() - claimedAt,
+        ...scope,
+      });
       // Failsafe: whatever crashed, the item must not hang in `generating`.
       await releaseItemsOfFailedJob(
         { db, appendEvent: (jobId, data) => container.events.append(jobId, data) },

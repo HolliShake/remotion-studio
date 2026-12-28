@@ -237,9 +237,16 @@ export const buildTypeScriptProjectZip = async (input: {
             '@remotion/noise': version,
             '@remotion/shapes': version,
             '@remotion/paths': version,
+            // 3D items: three.js via @react-three/fiber or @remotion/three.
+            three: '^0.188.0',
+            '@react-three/fiber': '^9.0.0',
+            '@remotion/three': version,
           },
           devDependencies: {
             '@types/react': '^19',
+            // three itself ships no declaration files; the export needs these
+            // for `tsc` when items use 3D.
+            '@types/three': '^0.188.0',
             typescript: '^5',
           },
         },

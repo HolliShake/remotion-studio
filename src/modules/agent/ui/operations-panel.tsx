@@ -21,6 +21,7 @@ import {
   PencilLine,
   ScanSearch,
   Search,
+  Terminal,
   Trash2,
   X,
 } from 'lucide-react';
@@ -90,6 +91,17 @@ export type ActivityEntry =
       detail?: string;
       state: 'active' | 'ok' | 'error';
       at: number;
+    }
+  | {
+      /** Verbose-only raw log line (worker, commands, status, AI tools). */
+      kind: 'log';
+      id: string;
+      jobId: string;
+      category: 'worker' | 'command' | 'status' | 'ai';
+      text: string;
+      detail?: string;
+      state?: 'ok' | 'error';
+      at: number;
     };
 
 const JOB_LABELS: Record<string, string> = {
@@ -147,10 +159,18 @@ const stringOrUndefined = (value: unknown): string | undefined =>
  * Groups the flat event stream into chat entries. Consecutive
  * `agent-message` events become one thinking block; tool calls become
  * "editing file" actions; everything else becomes a labeled milestone.
+ * With `{ verbose: true }` the raw system log is interleaved too (worker
+ * lifecycle, timed commands, status transitions, tool inputs).
  */
-export const buildActivityEntries = (events: OperationalEvent[]): ActivityEntry[] => {
+export const buildActivityEntries = (
+  events: OperationalEvent[],
+  options?: { verbose?: boolean },
+): ActivityEntry[] => {
+  const verbose = options?.verbose === true;
   const entries: ActivityEntry[] = [];
   const jobState = new Map<string, 'queued' | 'active' | 'ok' | 'error'>();
+  /** One job card per job: created on its first status, then updated in place. */
+  const jobCards = new Map<string, Extract<ActivityEntry, { kind: 'job' }>>();
   let thinking: Extract<ActivityEntry, { kind: 'thinking' }> | null = null;
 
   const closeThinking = (endAt: number): void => {
@@ -164,12 +184,89 @@ export const buildActivityEntries = (events: OperationalEvent[]): ActivityEntry[
     entries.push(entry);
   };
 
+  /** A raw log line, only collected for the verbose feed. */
+  const log = (
+    event: OperationalEvent,
+    category: Extract<ActivityEntry, { kind: 'log' }>['category'],
+    text: string,
+    detail?: string,
+    state?: 'ok' | 'error',
+  ): void => {
+    if (!verbose) return;
+    push({
+      kind: 'log',
+      id: `log-${event.jobId}-${entries.length}`,
+      jobId: event.jobId,
+      category,
+      text,
+      detail,
+      state,
+      at: asTime(event),
+    });
+  };
+
+  const formatDuration = (ms: unknown): string =>
+    typeof ms === 'number'
+      ? ms >= 1000
+        ? `${(ms / 1000).toFixed(1)}s`
+        : `${Math.max(1, Math.round(ms))}ms`
+      : '?';
+
   for (const event of events) {
     const at = asTime(event);
     const jobId = event.jobId;
     const jobKind = event.jobKind;
 
     switch (event.type) {
+      case 'worker-start': {
+        closeThinking(at);
+        log(
+          event,
+          'worker',
+          `claimed ${String(event.kind ?? jobKind)} job · attempt ${String(event.attempt ?? '?')}/${String(event.maxAttempts ?? '?')}`,
+        );
+        break;
+      }
+
+      case 'worker-finish': {
+        closeThinking(at);
+        const status = String(event.status ?? 'unknown');
+        log(
+          event,
+          'worker',
+          `finished ${String(event.kind ?? jobKind)} job · ${status} · ${formatDuration(event.durationMs)}`,
+          undefined,
+          status === 'succeeded' ? 'ok' : 'error',
+        );
+        break;
+      }
+
+      case 'command': {
+        closeThinking(at);
+        const ok = event.ok !== false;
+        log(
+          event,
+          'command',
+          `${String(event.command ?? 'command')} · ${formatDuration(event.durationMs)}`,
+          stringOrUndefined(event.error),
+          ok ? 'ok' : 'error',
+        );
+        break;
+      }
+
+      case 'build-repair':
+      case 'render-repair': {
+        closeThinking(at);
+        push({
+          kind: 'milestone',
+          id: `br-${jobId}-${entries.length}`,
+          jobId,
+          label: stringOrUndefined(event.message) ?? 'Repairing the build and retrying.',
+          state: 'active',
+          at,
+        });
+        break;
+      }
       case 'agent-message': {
         const message = stringOrUndefined(event.message);
         if (!message) break;
@@ -207,6 +304,15 @@ export const buildActivityEntries = (events: OperationalEvent[]): ActivityEntry[
           error: stringOrUndefined(event.error),
           at,
         });
+        if (verbose) {
+          log(
+            event,
+            'ai',
+            `tool ▸ ${tool}`,
+            typeof event.input === 'string' ? event.input : undefined,
+            stringOrUndefined(event.error) === undefined ? undefined : 'error',
+          );
+        }
         break;
       }
 
@@ -288,24 +394,50 @@ export const buildActivityEntries = (events: OperationalEvent[]): ActivityEntry[
             status === 'queued' ? 'queued' : status === 'running' ? 'active' : 'ok',
           );
         } else {
-          jobState.set(jobId, 'error');
+          jobState.set(jobId, 'error'); // failed and cancelled
         }
-        push({
-          kind: 'job',
-          id: `job-${jobId}-${entries.length}`,
-          jobId,
-          jobKind,
-          label:
-            status === 'running'
-              ? `${JOB_LABELS[jobKind] ?? 'Working'}${event.runtime ? ` · ${String(event.runtime)}` : ''}`
-              : status === 'queued'
-                ? 'Queued'
-                : status === 'succeeded'
-                  ? 'Done'
-                  : `Failed: ${stringOrUndefined(event.error) ?? 'unknown error'}`,
-          state: jobState.get(jobId) ?? 'active',
-          at,
-        });
+        const label =
+          status === 'running'
+            ? `${JOB_LABELS[jobKind] ?? 'Working'}${event.runtime ? ` · ${String(event.runtime)}` : ''}`
+            : status === 'queued'
+              ? 'Queued'
+              : status === 'succeeded'
+                ? 'Done'
+                : status === 'cancelled'
+                  ? 'Cancelled'
+                  : `Failed: ${stringOrUndefined(event.error) ?? 'unknown error'}`;
+        // One job card per job: the card appears at its first status event
+        // and is updated in place afterwards — an earlier "running" card
+        // must never keep spinning next to the finished one.
+        const existing = jobCards.get(jobId);
+        if (existing) {
+          existing.label = label;
+          existing.state = jobState.get(jobId) ?? 'active';
+          existing.at = at;
+        } else {
+          const card: Extract<ActivityEntry, { kind: 'job' }> = {
+            kind: 'job',
+            id: `job-${jobId}`,
+            jobId,
+            jobKind,
+            label,
+            state: jobState.get(jobId) ?? 'active',
+            at,
+          };
+          jobCards.set(jobId, card);
+          push(card);
+        }
+        log(
+          event,
+          'status',
+          `status ▸ ${status}${event.attempt ? ` (attempt ${String(event.attempt)}${event.maxAttempts ? `/${String(event.maxAttempts)}` : ''})` : ''}${event.runtime ? ` · ${String(event.runtime)}` : ''}`,
+          stringOrUndefined(event.error),
+          status === 'succeeded'
+            ? 'ok'
+            : status === 'running' || status === 'queued'
+              ? undefined
+              : 'error',
+        );
         break;
       }
 
@@ -468,6 +600,16 @@ export const buildActivityEntries = (events: OperationalEvent[]): ActivityEntry[
     if (entry.kind === 'thinking') {
       entry.active = entry.endAt === null && activeJobs.has(entry.jobId);
     }
+  }
+
+  // Consistency pass: when a job reached a terminal state, nothing of that
+  // job may keep spinning. "Getting started", "Failed — retrying" or build
+  // milestones of a finished job resolve to its final outcome, so the feed
+  // never shows a spinner for work that is done.
+  for (const entry of entries) {
+    if (entry.kind !== 'milestone' || entry.state !== 'active') continue;
+    const state = jobState.get(entry.jobId);
+    if (state === 'ok' || state === 'error') entry.state = state;
   }
 
   // Collapse consecutive progress milestones into the latest one.
@@ -640,6 +782,45 @@ function ActionRow({ entry }: { entry: Extract<ActivityEntry, { kind: 'action' }
   );
 }
 
+function LogRow({ entry }: { entry: Extract<ActivityEntry, { kind: 'log' }> }) {
+  return (
+    <div className='flex items-start gap-2 px-0.5'>
+      <Terminal
+        className={cn(
+          'mt-0.5 h-3 w-3 shrink-0',
+          entry.state === 'ok'
+            ? 'text-emerald-600'
+            : entry.state === 'error'
+              ? 'text-destructive'
+              : 'text-muted-foreground/70',
+        )}
+      />
+      <div className='min-w-0 flex-1'>
+        <p
+          className={cn(
+            'font-mono text-[10px] leading-4',
+            entry.state === 'error'
+              ? 'text-destructive/90'
+              : entry.state === 'ok'
+                ? 'text-foreground/70'
+                : 'text-muted-foreground/80',
+          )}
+        >
+          <span className='mr-1 select-none uppercase tracking-wide opacity-60'>
+            {entry.category}
+          </span>
+          {entry.text}
+        </p>
+        {entry.detail ? (
+          <pre className='mt-0.5 max-h-24 overflow-y-auto whitespace-pre-wrap rounded border border-border/70 bg-muted/40 p-1 font-mono text-[10px] leading-4 text-muted-foreground'>
+            {entry.detail.slice(0, 600)}
+          </pre>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 function MilestoneRow({ entry }: { entry: Extract<ActivityEntry, { kind: 'milestone' }> }) {
   return (
     <div className='flex items-start gap-2 px-0.5 text-xs'>
@@ -718,6 +899,7 @@ export function OperationsPanel({
 }) {
   const selectedItemId = useTimelineStore((state) => state.selectedItemId);
   const [scope, setScope] = useState<ActivityScope>('project');
+  const [verbose, setVerbose] = useState(false);
   const [events, setEvents] = useState<OperationalEvent[]>([]);
   const [expandedThinking, setExpandedThinking] = useState<Set<string>>(new Set());
   const [pinnedToBottom, setPinnedToBottom] = useState(true);
@@ -771,7 +953,10 @@ export function OperationsPanel({
   const visibleEvents = events.filter((event) =>
     eventMatchesScope(event, scope, sceneId ?? '', trackItemIds, selectedItemId),
   );
-  const entries = useMemo(() => buildActivityEntries(visibleEvents), [visibleEvents]);
+  const entries = useMemo(
+    () => buildActivityEntries(visibleEvents, { verbose }),
+    [visibleEvents, verbose],
+  );
   // A job counts as active only in its latest job entry — earlier rows of
   // the same job legitimately stay in their historic state.
   const lastJobState = useMemo(() => {
@@ -827,9 +1012,21 @@ export function OperationsPanel({
             </p>
           </div>
         </div>
-        <Button variant='ghost' size='icon' aria-label='Close activity' onClick={onClose}>
-          <X />
-        </Button>
+        <div className='flex items-center gap-1'>
+          <Button
+            variant={verbose ? 'secondary' : 'ghost'}
+            size='sm'
+            aria-pressed={verbose}
+            title='Show the verbose system log: worker lifecycle, timed commands, status transitions and raw tool inputs'
+            onClick={() => setVerbose((current) => !current)}
+          >
+            <Terminal className='h-3.5 w-3.5' />
+            Verbose
+          </Button>
+          <Button variant='ghost' size='icon' aria-label='Close activity' onClick={onClose}>
+            <X />
+          </Button>
+        </div>
       </header>
 
       <nav className='flex gap-1 border-b border-border p-2' aria-label='Activity scope'>
@@ -885,6 +1082,7 @@ export function OperationsPanel({
                   />
                 );
               if (entry.kind === 'action') return <ActionRow key={entry.id} entry={entry} />;
+              if (entry.kind === 'log') return <LogRow key={entry.id} entry={entry} />;
               return <MilestoneRow key={entry.id} entry={entry} />;
             })}
             {anyJobActive && pinnedToBottom ? (

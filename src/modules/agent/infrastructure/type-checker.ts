@@ -4,7 +4,15 @@ import ts from 'typescript';
 import type { TypeCheckResult, TypeChecker } from '../application/ports';
 
 /** Only these imports may appear in generated item code. */
-const ALLOWED_IMPORTS = new Set(['remotion', 'react', 'react-dom']);
+const ALLOWED_IMPORTS = new Set([
+  'remotion',
+  'react',
+  'react-dom',
+  // 3D: three.js core, its React renderer, and Remotion's three integration.
+  'three',
+  '@react-three/fiber',
+  '@remotion/three',
+]);
 const isAllowedImport = (specifier: string): boolean => {
   if (specifier.startsWith('.') || specifier.startsWith('/')) return true;
   if (ALLOWED_IMPORTS.has(specifier)) return true;
@@ -111,7 +119,7 @@ export const createTypeChecker = (): TypeChecker => ({
             importErrors.push({
               file: path.relative(srcDir, file),
               line: spec.line,
-              message: `Import "${spec.text}" is not allowed. Only remotion, @remotion/*, react and relative files can be imported.`,
+              message: `Import "${spec.text}" is not allowed. Only remotion, @remotion/*, react, three, @react-three/fiber and relative files can be imported.`,
             });
           }
         }

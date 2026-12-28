@@ -11,6 +11,10 @@ archive_relative_path=""
 case "$archive_path" in
   "$project_dir"/*) archive_relative_path="${archive_path#"$project_dir"/}" ;;
 esac
+archive_exclude=()
+if [[ -n "$archive_relative_path" ]]; then
+  archive_exclude=( ! -path "./$archive_relative_path" )
+fi
 
 mkdir -p -- "$(dirname -- "$archive_path")"
 file_list="$(mktemp)"
@@ -19,12 +23,19 @@ trap 'rm -f -- "$file_list"' EXIT
 (
   cd -- "$project_dir"
   find . -mindepth 1 \
-    \( -type d \( -name .git -o -name node_modules -o -name .venv -o -name venv -o -name env \) -prune \) -o \
+    \( -name .git -o -name node_modules -o -name .next -o -name .venv -o -name venv -o -name env -o -path './data/workspace' \) -prune -o \
     \( \( -type f -o -type l \) \
       \( ! -name '.env' -a \( ! -name '.env.*' -o -name '.env.example' \) \) \
+      ! -name '*.db' \
+      ! -name '*.db-*' \
+      ! -name '*.sqlite' \
+      ! -name '*.sqlite-*' \
+      ! -name '*.sqlite3' \
+      ! -name '*.sqlite3-*' \
       ! -name '*.tsbuildinfo' \
       ! -name 'errors.txt' \
-      ! -path "./$archive_relative_path" \
+      ! -name "${project_name}-archive-*.tar.gz" \
+      "${archive_exclude[@]}" \
       -print0 \)
 ) > "$file_list"
 

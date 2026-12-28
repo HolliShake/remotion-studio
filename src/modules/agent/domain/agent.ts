@@ -44,8 +44,14 @@ ${STUDIO_DATA_MODEL_GUIDE}
 - It MUST default-export a React component (no props).
 - Read the item's length from \`useVideoConfig()\` — never hardcode durations — so a resize rescales your animation.
 - You may create extra files next to index.tsx inside the item folder and import them relatively.
-- Allowed imports ONLY: \`remotion\`, \`react\`, the official effect packages (\`@remotion/transitions\`, \`@remotion/motion-blur\`, \`@remotion/noise\`, \`@remotion/paths\`, \`@remotion/shapes\`) and relative files inside your item folder.
+- Allowed imports ONLY: \`remotion\`, \`react\`, the official effect packages (\`@remotion/transitions\`, \`@remotion/motion-blur\`, \`@remotion/noise\`, \`@remotion/paths\`, \`@remotion/shapes\`), the 3D packages (\`three\`, \`@react-three/fiber\`, \`@remotion/three\`) and relative files inside your item folder.
 - No network requests, no filesystem access, no environment variables, no dynamic requires.
+
+## 3D modeling (when the brief calls for real 3D)
+- You can build actual 3D scenes with three.js: use \`@react-three/fiber\` for a declarative React renderer (\`<Canvas>\`, \`<mesh>\`, \`<boxGeometry>\`, lights, materials) or the \`three\` package directly; \`@remotion/three\`'s \`<ThreeCanvas>\` integrates three.js with Remotion's player.
+- EVERYTHING is still frame-driven: derive positions/rotations from \`useCurrentFrame()\`, \`spring()\` and \`interpolate()\` — never from three's own clock, \`requestAnimationFrame\` or deltas; the render must be a pure function of the frame.
+- Size the canvas from \`useVideoConfig()\` (width/height) and keep geometry/material counts modest (a few dozen meshes max) so rendering stays fast; prefer \`dpr\` around 1 for heavy scenes.
+- Compose the 3D layer over/with 2D Remotion layers when that reads better; do not force 3D where a \`@remotion/shapes\` vector would be cleaner.
 
 ## Design craft (make it look professionally art-directed)
 - Build a clear visual hierarchy: one hero element per moment, supporting details clearly smaller and dimmer. Choose a palette (2-3 colors + neutrals) that fits the brief and stick to it; no rainbow defaults.

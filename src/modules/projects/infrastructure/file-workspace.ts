@@ -290,6 +290,25 @@ export const createFileWorkspace = (): FileWorkspace => {
       await repo.reset(['--hard', 'HEAD']);
       await repo.clean('f', ['-d']);
     },
+
+    async restoreItemSnapshot(projectAbsPath, sceneSlug, itemId) {
+      const repo = git(projectAbsPath);
+      const relFolder = path.join('scenes', sceneSlug, 'src', 'items', itemId);
+      const absFolder = path.join(projectAbsPath, relFolder);
+      if (!(await fs.stat(absFolder).catch(() => undefined))) return; // nothing to roll back
+      try {
+        // Restore the last committed state of this item only (the item may
+        // have been generated successfully before), then drop whatever the
+        // failed attempt left behind — never touching sibling items.
+        await repo.checkout(['HEAD', '--', relFolder]);
+        await repo.clean('f', ['-d', relFolder]);
+      } catch (error) {
+        logger.warn({ error, relFolder }, 'scoped item restore failed; deleting the folder');
+        // No committed state to restore to: the folder is pure failed-attempt
+        // output, so removing it is exactly the rollback.
+        await fs.rm(absFolder, { recursive: true, force: true }).catch(() => undefined);
+      }
+    },
   };
 };
 

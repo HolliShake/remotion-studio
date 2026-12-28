@@ -108,4 +108,11 @@ export interface FileWorkspace {
   itemEntryFileExists(projectAbsPath: string, sceneSlug: string, itemId: string): Promise<boolean>;
   commitSnapshot(projectAbsPath: string, message: string): Promise<void>;
   restoreLastSnapshot(projectAbsPath: string): Promise<void>;
+  /**
+   * Rolls back ONE item's folder only: restores its last committed state
+   * (when the item was generated successfully before) and removes leftover
+   * uncommitted files. Unlike restoreLastSnapshot it never touches other
+   * items' sources — a failing job must not wipe a sibling item's component.
+   */
+  restoreItemSnapshot(projectAbsPath: string, sceneSlug: string, itemId: string): Promise<void>;
 }
