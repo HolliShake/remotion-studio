@@ -9,10 +9,10 @@ export const GET = apiRoute()
   .params(paramsSchema)
   .query(querySchema)
   .handler(async (_request, context) => {
-    const content = await getContainer().queries.getSceneFileContent(
+    const file = await getContainer().queries.getSceneFileContentState(
       { userId: actorOf(context).userId },
       context.params.sceneId,
       context.query.path,
     );
-    return { content };
+    return file;
   });

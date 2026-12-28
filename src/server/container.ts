@@ -21,6 +21,7 @@ import {
   getScene,
   listSceneFiles,
   getSceneFileContent,
+  getSceneFileContentState,
 } from '@/modules/scenes/application/queries';
 import { createTrackRepository } from '@/modules/timeline/infrastructure/track-repository';
 import { createTrackItemRepository } from '@/modules/timeline/infrastructure/track-item-repository';
@@ -117,6 +118,7 @@ export interface StudioContainer {
     getScene: ReturnType<typeof getScene>;
     listSceneFiles: ReturnType<typeof listSceneFiles>;
     getSceneFileContent: ReturnType<typeof getSceneFileContent>;
+    getSceneFileContentState: ReturnType<typeof getSceneFileContentState>;
     getSceneTimeline: ReturnType<typeof getSceneTimeline>;
     getTrackItem: ReturnType<typeof getTrackItem>;
     listAssets: ReturnType<typeof listAssets>;
@@ -180,21 +182,21 @@ export const createContainer = (db: Db): StudioContainer => {
     commands: {
       createProject: createProjectCommand({ projects, workspace }),
       updateProject: updateProjectCommand({ projects }),
-      deleteProject: deleteProjectCommand({ projects, workspace, queue }),
+      deleteProject: deleteProjectCommand({ projects, workspace }),
       exportProject: exportProjectCommand({ projects, queue }),
       createScene: createSceneCommand({ scenes, projects, workspace, timeline }),
       updateScene: updateSceneCommand({ scenes, workspace, timeline }),
-      deleteScene: deleteSceneCommand({ scenes, projects, workspace, items, queue }),
+      deleteScene: deleteSceneCommand({ scenes, projects, workspace }),
       createTrack: createTrack({ tracks }),
       updateTrack: updateTrack({ tracks, timeline }),
-      deleteTrack: deleteTrack({ tracks, items, workspace, timeline, queue, scenes }),
+      deleteTrack: deleteTrack({ tracks, items, workspace, timeline }),
       createTrackItem: createTrackItem({ tracks, items, scenes, assets, timeline }),
       moveTrackItem: moveTrackItem({ tracks, items, timeline }),
       resizeTrackItem: resizeTrackItem({ tracks, items, timeline }),
       updateTrackItemPrompt: updateTrackItemPrompt({ tracks, items, assets, timeline }),
       updateTrackItemEffects: updateTrackItemEffects({ tracks, items, timeline }),
       updateTrackItemSettings: updateTrackItemSettings({ tracks, items, timeline }),
-      deleteTrackItem: deleteTrackItem({ tracks, items, workspace, timeline, queue }),
+      deleteTrackItem: deleteTrackItem({ tracks, items, workspace, timeline }),
       uploadAsset: uploadAsset({
         assets,
         projects,
@@ -229,6 +231,7 @@ export const createContainer = (db: Db): StudioContainer => {
       getScene: getScene({ scenes }),
       listSceneFiles: listSceneFiles({ scenes, projects, workspace }),
       getSceneFileContent: getSceneFileContent({ scenes, projects, workspace }),
+      getSceneFileContentState: getSceneFileContentState({ scenes, projects, workspace, items }),
       getSceneTimeline: getSceneTimeline({ tracks, items, scenes }),
       getTrackItem: getTrackItem({ tracks, items, scenes }),
       listAssets: listAssets({ assets, projects }),
@@ -272,7 +275,11 @@ let singleton: StudioContainer | undefined;
 export const getContainer = (): StudioContainer => {
   const globalStore = globalThis as { __studioContainer?: StudioContainer };
   if (!singleton) {
-    singleton = globalStore.__studioContainer ?? createContainer(getDatabase().db);
+    const cached = globalStore.__studioContainer;
+    singleton =
+      cached && typeof cached.queries.getSceneFileContentState === 'function'
+        ? cached
+        : createContainer(getDatabase().db);
     globalStore.__studioContainer = singleton;
   }
   return singleton;

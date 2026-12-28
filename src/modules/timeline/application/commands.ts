@@ -16,7 +16,6 @@ import type { AssetRepository } from '@/modules/assets/application/ports';
 import type { FileWorkspace } from '@/modules/projects/application/ports';
 import type { SceneRepository } from '@/modules/scenes/application/ports';
 import type { TrackItemRepository, TrackRepository, TimelineService, TrackPatch } from './ports';
-import type { JobQueue } from '@/server/jobs/queue';
 
 // ── Tracks ───────────────────────────────────────────────────────────────────
 
@@ -88,28 +87,17 @@ export const deleteTrack =
     items: TrackItemRepository;
     workspace: FileWorkspace;
     timeline: TimelineService;
-    queue: JobQueue;
-    scenes: SceneRepository;
   }) =>
   async (actor: Actor, cmd: DeleteTrackCommand): Promise<CommandResult<void>> => {
     const track = await deps.tracks.findByIdForUser(actor, cmd.trackId);
     if (!track) return err(new NotFoundError('track'));
     const items = await deps.items.listBySceneForUser(actor, track.sceneId);
     const trackItems = items.filter((item) => item.trackId === track.id);
-    const loadedItems = await Promise.all(
-      trackItems.map((item) => deps.items.findByIdForUser(actor, item.id)),
-    );
-    const scene = await deps.scenes.findByIdForUser(actor, track.sceneId);
-    if (!scene) return err(new NotFoundError('scene'));
-    await deps.queue.cancelForResources(scene.projectId, {
-      sceneIds: [scene.id],
-      itemIds: trackItems.map((item) => item.id),
-      cancelProjectScoped: true,
-    });
-    for (const [index, item] of trackItems.entries()) {
-      const loaded = loadedItems[index];
-      if (loaded)
+    for (const item of trackItems) {
+      const loaded = await deps.items.findByIdForUser(actor, item.id);
+      if (loaded) {
         await deps.workspace.deleteItemFolder(loaded.projectAbsPath, loaded.sceneSlug, item.id);
+      }
       await deps.items.delete(actor, item.id);
     }
     await deps.tracks.delete(actor, cmd.trackId);
@@ -381,7 +369,6 @@ export const deleteTrackItem =
     items: TrackItemRepository;
     workspace: FileWorkspace;
     timeline: TimelineService;
-    queue: JobQueue;
   }) =>
   async (actor: Actor, cmd: DeleteTrackItemCommand): Promise<CommandResult<void>> => {
     const loaded = await deps.items.findByIdForUser(actor, cmd.itemId);
@@ -390,11 +377,6 @@ export const deleteTrackItem =
     if (delTrack === 'missing') return err(new NotFoundError('track'));
     if (delTrack === 'locked')
       return err(new ConflictError('This track is locked. Unlock it first.'));
-    await deps.queue.cancelForResources(loaded.projectId, {
-      sceneIds: [loaded.sceneId],
-      itemIds: [cmd.itemId],
-      cancelProjectScoped: true,
-    });
     await deps.items.delete(actor, cmd.itemId);
     await deps.workspace.deleteItemFolder(loaded.projectAbsPath, loaded.sceneSlug, cmd.itemId);
     await deps.timeline.compile(loaded.sceneId);

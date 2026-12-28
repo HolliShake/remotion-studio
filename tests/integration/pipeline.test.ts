@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { createDatabase, type StudioDatabase } from '@/server/db/db';
-import { scene as sceneTable, user } from '@/server/db/schema';
+import { scene as sceneTable, trackItem as trackItemTable, user } from '@/server/db/schema';
 import { createContainer, type StudioContainer } from '@/server/container';
 import { runAgentGenerationJob } from '@/modules/agent/application/orchestrator';
 import { createSceneContextLoader } from '@/modules/agent/infrastructure/scene-context-loader';
@@ -117,6 +117,27 @@ describe('studio pipeline: project → scene → item → generation', () => {
     );
     expect(code).toContain('Draft item');
     expect(code).toContain('durationInFrames={90}');
+
+    const itemPath = `items/${itemId}/index.tsx`;
+    expect(await container.queries.getSceneFileContentState(actor, sceneId, itemPath)).toEqual({
+      status: 'draft',
+      content: null,
+    });
+    await database.db
+      .update(trackItemTable)
+      .set({ status: 'generating' })
+      .where(eq(trackItemTable.id, itemId));
+    try {
+      expect(await container.queries.getSceneFileContentState(actor, sceneId, itemPath)).toEqual({
+        status: 'generating',
+        content: null,
+      });
+    } finally {
+      await database.db
+        .update(trackItemTable)
+        .set({ status: 'draft' })
+        .where(eq(trackItemTable.id, itemId));
+    }
   });
 
   it('rejects overlapping items on the same track', async () => {

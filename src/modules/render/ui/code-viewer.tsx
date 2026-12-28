@@ -42,9 +42,10 @@ export function CodeViewer({ sceneId }: { sceneId: string }) {
     queryKey: ['scene-file', sceneId, selectedFile],
     enabled: selectedFile !== null,
     queryFn: () =>
-      api.get<{ content: string }>(
-        `/api/scenes/${sceneId}/files/content?path=${encodeURIComponent(selectedFile ?? '')}`,
-      ),
+      api.get<
+        | { status: 'available'; content: string }
+        | { status: 'draft' | 'generating' | 'ready' | 'stale' | 'failed'; content: null }
+      >(`/api/scenes/${sceneId}/files/content?path=${encodeURIComponent(selectedFile ?? '')}`),
     refetchInterval: 4000,
   });
 
@@ -102,18 +103,25 @@ export function CodeViewer({ sceneId }: { sceneId: string }) {
       </div>
       <div className='relative min-w-0 flex-1'>
         {selectedFile ? (
-          <MonacoEditor
-            language={selectedFile.endsWith('.json') ? 'json' : 'typescript'}
-            theme='vs-dark'
-            value={content?.content ?? '// Select a file'}
-            options={{
-              readOnly: true,
-              minimap: { enabled: false },
-              fontSize: 13,
-              automaticLayout: true,
-              scrollBeyondLastLine: false,
-            }}
-          />
+          <>
+            <MonacoEditor
+              language={selectedFile.endsWith('.json') ? 'json' : 'typescript'}
+              theme='vs-dark'
+              value={content?.content ?? ''}
+              options={{
+                readOnly: true,
+                minimap: { enabled: false },
+                fontSize: 13,
+                automaticLayout: true,
+                scrollBeyondLastLine: false,
+              }}
+            />
+            {content && content.status !== 'available' ? (
+              <div className='absolute inset-0 flex items-center justify-center bg-background/80 px-6 text-center text-sm text-muted-foreground'>
+                {itemFileStatusMessage(content.status)}
+              </div>
+            ) : null}
+          </>
         ) : (
           <div className='flex h-full items-center justify-center text-sm text-muted-foreground'>
             Select a file to inspect the generated TypeScript.
@@ -124,6 +132,7 @@ export function CodeViewer({ sceneId }: { sceneId: string }) {
             variant='outline'
             size='sm'
             className='absolute right-3 top-3'
+            disabled={!content?.content}
             onClick={() => {
               void navigator.clipboard.writeText(content?.content ?? '');
             }}
@@ -137,6 +146,21 @@ export function CodeViewer({ sceneId }: { sceneId: string }) {
 }
 
 const fileName = (path: string): string => path.split('/').pop() ?? path;
+
+const itemFileStatusMessage = (status: 'draft' | 'generating' | 'ready' | 'stale' | 'failed') => {
+  switch (status) {
+    case 'draft':
+      return 'This item has not been generated yet.';
+    case 'generating':
+      return 'Generating item code…';
+    case 'failed':
+      return 'Generation failed; no item code is available.';
+    case 'stale':
+      return 'The item code is not available.';
+    case 'ready':
+      return 'The item is ready, but its source file is unavailable.';
+  }
+};
 
 /** react-arborist data: folders as branches, files as leaves. */
 type TreeNode = { id: string; name: string; children?: TreeNode[] };

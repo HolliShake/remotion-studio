@@ -114,7 +114,7 @@ export const createJobEventStore = (db: Db): JobEventStore => ({
   },
   isCancelled: async (jobId) => {
     const status = await createJobEventStore(db).getStatus(jobId);
-    return status === undefined || status === 'cancelled';
+    return status === 'cancelled';
   },
 });
 

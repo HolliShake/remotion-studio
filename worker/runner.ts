@@ -95,6 +95,24 @@ const resolveAutoProviderModel = async (provider: string, apiKey: string): Promi
   }
 };
 
+const resolveGithubCopilot = async (
+  db: Db,
+  userId: string,
+): Promise<{ token: string; model: string | null } | null> => {
+  const [githubAccount, connection] = await Promise.all([
+    createGithubAccountStore(db).findByUser(userId),
+    createCopilotConnectionStore(db).findByUser(userId),
+  ]);
+  if (!githubAccount) return null;
+  const token = githubAccount.accessToken;
+  if (!token) {
+    throw new Error('Your GitHub sign-in has no access token. Sign out and sign in again.');
+  }
+  const modelId = connection?.modelId ?? null;
+  const model = isAutoCheapestModel(modelId) ? await resolveAutoCopilotModel(token) : modelId;
+  return { token, model };
+};
+
 const loadJobRow = (db: Db, jobId: string): Promise<Job | undefined> =>
   db.select().from(job).where(eq(job.id, jobId)).get() as unknown as Promise<Job | undefined>;
 
@@ -191,11 +209,8 @@ export const createRunJob = (container: StudioContainer) => {
     isCancelled: () => Promise<boolean>,
   ): Promise<void> => {
     const payload = (row.payload ?? {}) as Record<string, unknown>;
-    const emit = async (data: { type: string } & Record<string, unknown>) => {
-      if (await container.events.getStatus(row.id)) {
-        await container.events.append(row.id, data);
-      }
-    };
+    const emit = (data: { type: string } & Record<string, unknown>) =>
+      container.events.append(row.id, data);
 
     switch (row.kind) {
       case 'preview': {
@@ -424,25 +439,10 @@ export const createRunJob = (container: StudioContainer) => {
         const itemId = z.string().parse(payload.itemId);
         // Login-method policy: Copilot only for GitHub-login users (their
         // OAuth token synced at sign-in); custom provider keys for the rest.
-        const copilotStore = createCopilotConnectionStore(db);
-        const githubStore = createGithubAccountStore(db);
         const providerStore = createProviderConfigStore(db, {
           encrypt: encryptToken,
           decrypt: decryptToken,
         });
-        const resolveCopilot = async (
-          userId: string,
-        ): Promise<{ token: string; model: string | null } | null> => {
-          const githubAccount = await githubStore.findByUser(userId);
-          if (!githubAccount) return null; // credential users never use Copilot
-          const row = await copilotStore.findByUser(userId);
-          if (!row) return null;
-          // 'auto (cheapest)' resolves to the subscription's cheapest model.
-          const model = isAutoCheapestModel(row.modelId)
-            ? await resolveAutoCopilotModel(row.decryptToken())
-            : row.modelId;
-          return { token: row.decryptToken(), model };
-        };
         const resolveProvider = async (userId: string) => {
           const row = await providerStore.findByUser(userId);
           if (!row) return null;
@@ -459,7 +459,10 @@ export const createRunJob = (container: StudioContainer) => {
           stillRenderer: createStillRenderer(),
           timeline: container.timeline,
           saveItemState: (item) => saveItemStateUnscoped(db, item),
-          createAgentRuntime: createAgentRuntimeFactory({ resolveCopilot, resolveProvider }),
+          createAgentRuntime: createAgentRuntimeFactory({
+            resolveCopilot: (userId) => resolveGithubCopilot(db, userId),
+            resolveProvider,
+          }),
         })({
           jobId: row.id,
           itemId,
@@ -494,25 +497,12 @@ export const createRunJob = (container: StudioContainer) => {
           createTrackItem: container.commands.createTrackItem,
           deleteTrackItem: container.commands.deleteTrackItem,
           resolveRuntime: async (userId: string) => {
-            const copilotStore = createCopilotConnectionStore(db);
-            const githubStore = createGithubAccountStore(db);
             const providerStore = createProviderConfigStore(db, {
               encrypt: encryptToken,
               decrypt: decryptToken,
             });
-            const resolveCopilot = async () => {
-              const githubAccount = await githubStore.findByUser(userId);
-              if (!githubAccount) return null;
-              const conn = await copilotStore.findByUser(userId);
-              if (!conn) return null;
-              const token = conn.decryptToken();
-              const model = isAutoCheapestModel(conn.modelId)
-                ? await resolveAutoCopilotModel(token)
-                : conn.modelId;
-              return { token, model };
-            };
             const factory = createAgentRuntimeFactory({
-              resolveCopilot,
+              resolveCopilot: (id) => resolveGithubCopilot(db, id),
               resolveProvider: async () => {
                 const row = await providerStore.findByUser(userId);
                 if (!row) return null;
@@ -604,47 +594,19 @@ export const createRunJob = (container: StudioContainer) => {
     });
     await emit({ type: 'status', status: 'running', attempt, maxAttempts: maxJobAttempts() });
 
-    const jobPayload = (row.payload ?? {}) as Record<string, unknown>;
     const cancelController = new AbortController();
-    const isCancelled = async () => {
-      if (await container.events.isCancelled(row.id)) return true;
-      const owner = await db
-        .select({ id: project.id })
-        .from(project)
-        .where(eq(project.id, row.projectId))
-        .get();
-      if (!owner) return true;
-      if (typeof jobPayload.sceneId === 'string') {
-        const sceneRow = await db
-          .select({ id: scene.id })
-          .from(scene)
-          .where(eq(scene.id, jobPayload.sceneId))
-          .get();
-        if (!sceneRow) return true;
-      }
-      if (typeof jobPayload.itemId === 'string') {
-        const itemRow = await db
-          .select({ id: trackItem.id })
-          .from(trackItem)
-          .where(eq(trackItem.id, jobPayload.itemId))
-          .get();
-        if (!itemRow) return true;
-      }
-      return false;
-    };
     const cancelTimer = setInterval(() => {
-      void isCancelled().then((cancelled) => {
+      void container.events.isCancelled(row.id).then((cancelled) => {
         if (cancelled) cancelController.abort();
       });
     }, 1500);
     const signal = AbortSignal.any([dequeued.abortSignal, cancelController.signal]);
+    const isCancelled = () => container.events.isCancelled(row.id);
 
     try {
       await dispatch(row, signal, isCancelled);
       clearInterval(cancelTimer);
-      const currentStatus = await container.events.getStatus(row.id);
-      if (!currentStatus) return;
-      if (currentStatus === 'cancelled' || (await isCancelled())) {
+      if (signal.aborted && (await isCancelled())) {
         await container.events.setStatus(row.id, 'cancelled');
         await emit({ type: 'status', status: 'cancelled' });
         await emit({
@@ -667,14 +629,7 @@ export const createRunJob = (container: StudioContainer) => {
       });
     } catch (error) {
       clearInterval(cancelTimer);
-      const currentStatus = await container.events.getStatus(row.id);
-      if (!currentStatus) return;
-      if (
-        isJobCancelledError(error) ||
-        signal.aborted ||
-        currentStatus === 'cancelled' ||
-        (await isCancelled())
-      ) {
+      if (isJobCancelledError(error) || signal.aborted) {
         await container.events.setStatus(row.id, 'cancelled');
         await emit({ type: 'status', status: 'cancelled' });
         await emit({
