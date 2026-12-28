@@ -247,6 +247,9 @@ export const createFileWorkspace = (): FileWorkspace => {
     async writeGeneratedSceneFile(projectAbsPath, sceneSlug, fileName, content) {
       const root = sceneRoot(projectAbsPath, sceneSlug);
       const abs = path.join(root, 'src', fileName);
+      // The scene folder may legitimately not exist yet on a fresh scene
+      // whose scaffold was interrupted — create it instead of crashing.
+      await fs.mkdir(path.join(root, 'src'), { recursive: true });
       const rootReal = await fs.realpath(root);
       ensureWithin(rootReal, abs);
       await fs.writeFile(abs, content, 'utf8');
@@ -308,6 +311,30 @@ export const createFileWorkspace = (): FileWorkspace => {
         // output, so removing it is exactly the rollback.
         await fs.rm(absFolder, { recursive: true, force: true }).catch(() => undefined);
       }
+    },
+
+    async ensureSceneSources(projectAbsPath, scene) {
+      const root = sceneRoot(projectAbsPath, scene.slug);
+      const srcExists = async (): Promise<boolean> =>
+        (await fs.stat(path.join(root, 'src')).catch(() => undefined)) !== undefined;
+      if (await srcExists()) return 'intact';
+
+      // The scene row exists but its folder is gone (deleted, partial
+      // restore, crashed scaffold). The project repo is the source of
+      // truth: committed sources — including generated item components —
+      // come back with one checkout.
+      try {
+        await git(projectAbsPath).checkout(['HEAD', '--', path.join('scenes', scene.slug)]);
+      } catch (error) {
+        logger.warn({ error, slug: scene.slug }, 'scene restore from git failed; scaffolding');
+      }
+      if (await srcExists()) return 'restored';
+
+      // Nothing committed (fresh scene, or git unavailable): rebuild the
+      // scaffold. The timeline compiler regenerates the app-owned files
+      // right after; item components need regeneration.
+      await this.scaffoldScene(projectAbsPath, scene);
+      return 'restored';
     },
   };
 };

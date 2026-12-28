@@ -370,10 +370,11 @@ export const buildActivityEntries = (
           id: `tc-${jobId}-${entries.length}`,
           jobId,
           label: ok ? 'Typecheck passed' : `Typecheck failed · ${errors.length} error(s)`,
+          // Every error, verbatim — the model gets all of them in its repair
+          // feedback, so the user must be able to see all of them too.
           detail: ok
             ? undefined
             : errors
-                .slice(0, 3)
                 .map((error) => {
                   const e = error as { file?: unknown; line?: unknown; message?: unknown };
                   return `${String(e.file ?? '')}:${String(e.line ?? '?')} ${String(e.message ?? '')}`;
@@ -553,7 +554,7 @@ export const buildActivityEntries = (
           label:
             event.type === 'still-error'
               ? `Preview render failed: ${stringOrUndefined(event.error) ?? 'unknown error'}`
-              : `Model error: ${stringOrUndefined(event.error) ?? 'unknown error'}`,
+              : `Generation error: ${stringOrUndefined(event.error) ?? 'unknown error'}`,
           state: 'error',
           at,
         });
@@ -812,8 +813,8 @@ function LogRow({ entry }: { entry: Extract<ActivityEntry, { kind: 'log' }> }) {
           {entry.text}
         </p>
         {entry.detail ? (
-          <pre className='mt-0.5 max-h-24 overflow-y-auto whitespace-pre-wrap rounded border border-border/70 bg-muted/40 p-1 font-mono text-[10px] leading-4 text-muted-foreground'>
-            {entry.detail.slice(0, 600)}
+          <pre className='mt-0.5 max-h-40 overflow-y-auto whitespace-pre-wrap rounded border border-border/70 bg-muted/40 p-1 font-mono text-[10px] leading-4 text-muted-foreground'>
+            {entry.detail}
           </pre>
         ) : null}
       </div>
@@ -872,7 +873,10 @@ function JobRow({ entry }: { entry: Extract<ActivityEntry, { kind: 'job' }> }) {
         )}
       </div>
       <div className='min-w-0 flex-1'>
-        <p className='truncate font-medium text-foreground'>{entry.label}</p>
+        {/* Full text, wrapped — never ellipsized: a truncated error message
+            ("The required item component s…") hides exactly what the user
+            needs to read. */}
+        <p className='break-words font-medium text-foreground'>{entry.label}</p>
         <p className='font-mono text-[10px] text-muted-foreground'>
           {entry.jobKind} · {entry.jobId.slice(0, 8)}
         </p>

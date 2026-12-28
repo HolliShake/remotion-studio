@@ -115,11 +115,47 @@ describe('orchestrator activity display', () => {
     expect(entries.map((entry) => (entry.kind === 'milestone' ? entry.label : null))).toEqual([
       'Fixing previous errors · attempt 2 of 3',
       'Typecheck failed · 1 error(s)',
-      'Model error: boom',
+      'Generation error: boom',
     ]);
     expect(entries.every((entry) => entry.kind === 'milestone' && entry.state === 'error')).toBe(
       true,
     );
+  });
+
+  it('never truncates error messages — every compiler error and the full job error are kept', () => {
+    // 5 compiler errors: the feed must show all of them, not a "first 3" cut.
+    const errors = [1, 2, 3, 4, 5].map((index) => ({
+      file: `src/items/x/file${index}.tsx`,
+      line: index * 10,
+      message: `Error number ${index} is a very long and descriptive compiler message`,
+    }));
+    const entries = buildActivityEntries([
+      { ...base, type: 'typecheck', ok: false, errors },
+      { ...base, type: 'typecheck', ok: false, errors },
+    ]);
+    const milestones = entries.filter(
+      (entry): entry is Extract<ActivityEntry, { kind: 'milestone' }> =>
+        entry.kind === 'milestone' && entry.label.startsWith('Typecheck failed'),
+    );
+    expect(milestones[0]?.detail).toBe(
+      errors.map((error) => `${error.file}:${error.line} ${error.message}`).join('\n'),
+    );
+
+    // The job card label keeps the whole failure message — including the
+    // full item path — so nothing reads "The required item component s…".
+    const longError =
+      'Generation failed after 3 attempts: The required item component ' +
+      'src/items/38b3bc52-73e4-49f2-851e-7ad6940b4715/index.tsx was not created.';
+    const jobEntries = buildActivityEntries([
+      { ...base, type: 'status', status: 'running' },
+      { ...base, type: 'status', status: 'failed', error: longError },
+    ]);
+    const job = jobEntries.find(
+      (entry): entry is Extract<ActivityEntry, { kind: 'job' }> => entry.kind === 'job',
+    );
+    expect(job?.label).toBe(`Failed: ${longError}`);
+    expect(job?.label).not.toContain('…');
+    expect(job?.label.endsWith('was not created.')).toBe(true);
   });
 
   it('shows one card per job that updates in place — no card keeps spinning after the job ends', () => {

@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { createFileWorkspace } from '@/modules/projects/infrastructure/file-workspace';
 import type { SceneEntity } from '@/modules/scenes/domain/scene';
+
+const fsRm = (target: string): Promise<void> => fs.rm(target, { recursive: true, force: true });
 
 /**
  * The regression test for the "marked ready but preview shows only Ready"
@@ -105,5 +109,59 @@ describe('scoped item rollback (restoreItemSnapshot)', () => {
     await expect(
       workspace.restoreItemSnapshot(projectAbsPath, 'scene', 'item-never'),
     ).resolves.toBeUndefined();
+  });
+});
+
+describe('scene source self-repair (ensureSceneSources)', () => {
+  it('is a no-op when the scene sources exist', async () => {
+    const { workspace, projectAbsPath } = await setup('intact');
+    await expect(
+      workspace.ensureSceneSources(projectAbsPath, sceneEntity('ws-project-intact')),
+    ).resolves.toBe('intact');
+  });
+
+  it('restores a deleted scene folder from git — including committed item components', async () => {
+    const { workspace, projectAbsPath } = await setup('git-restore');
+
+    // A generated item component, committed by a successful generation.
+    await workspace.writeItemFile(
+      projectAbsPath,
+      'scene',
+      'item-eeee',
+      'index.tsx',
+      'export const e = 42;\n',
+    );
+    await workspace.commitSnapshot(projectAbsPath, 'item generated');
+
+    // The whole scene folder disappears from disk.
+    await fsRm(path.join(projectAbsPath, 'scenes', 'scene'));
+
+    await expect(
+      workspace.ensureSceneSources(projectAbsPath, sceneEntity('ws-project-git-restore')),
+    ).resolves.toBe('restored');
+
+    // The scaffold AND the item component are back.
+    expect(await workspace.readSceneFile(projectAbsPath, 'scene', 'Root.tsx')).toBeDefined();
+    expect(
+      await workspace.readSceneFile(projectAbsPath, 'scene', 'items/item-eeee/index.tsx'),
+    ).toBe('export const e = 42;\n');
+  });
+
+  it('scaffolds a never-committed scene from scratch when git has nothing', async () => {
+    const { workspace, projectAbsPath } = await setup('scaffold');
+    // Scene scaffolded but never committed: git cannot restore it.
+    await fsRm(path.join(projectAbsPath, 'scenes', 'scene'));
+
+    await expect(
+      workspace.ensureSceneSources(projectAbsPath, sceneEntity('ws-project-scaffold')),
+    ).resolves.toBe('restored');
+
+    expect(await workspace.readSceneFile(projectAbsPath, 'scene', 'Root.tsx')).toBeDefined();
+    expect(
+      await workspace.readSceneFile(projectAbsPath, 'scene', 'timeline.generated.tsx'),
+    ).toBeDefined();
+    // A missing-src scene no longer crashes the compiler either.
+    const timeline = await workspace.readGeneratedTimeline(projectAbsPath, 'scene');
+    expect(timeline).toBeDefined();
   });
 });

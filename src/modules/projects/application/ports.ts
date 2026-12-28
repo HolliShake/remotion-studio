@@ -115,4 +115,12 @@ export interface FileWorkspace {
    * items' sources — a failing job must not wipe a sibling item's component.
    */
   restoreItemSnapshot(projectAbsPath: string, sceneSlug: string, itemId: string): Promise<void>;
+  /**
+   * Self-repair for a scene whose folder is missing on disk (deleted,
+   * partially restored, crashed scaffold): restores it from the project's
+   * git history first (which also brings back committed item components),
+   * then re-scaffolds whatever is still missing. Returns 'restored' when it
+   * had to repair, 'intact' when the sources were already there.
+   */
+  ensureSceneSources(projectAbsPath: string, scene: SceneEntity): Promise<'intact' | 'restored'>;
 }

@@ -98,6 +98,10 @@ export const createTimelineService = (deps: {
     compiling: Set<string>,
   ): Promise<Result<void, DomainError>> => {
     const { scene: parentScene, projectAbsPath } = loaded;
+    // Self-repair: a scene row without its folder on disk (deleted, partial
+    // restore, crashed scaffold) is restored from git — or re-scaffolded —
+    // before compiling, so the compiler never crashes on a missing src/.
+    await workspace.ensureSceneSources(projectAbsPath, parentScene);
     const tracks = await db
       .select()
       .from(track)

@@ -486,6 +486,60 @@ describe('studio smoke test: prompt → generate → preview', () => {
     expect(bundle).toContain('Generation failed');
   }, 120_000);
 
+  it('self-heals a scene whose folder was deleted from disk (the ENOENT case)', async () => {
+    // Regenerate the first item so its component is committed again.
+    const regen = await container.commands.queueGenerateItem(actor, { itemId });
+    expect(regen.isOk()).toBe(true);
+    await drainQueue();
+    let timeline = await container.queries.getSceneTimeline(actor, sceneId);
+    expect(
+      timeline.tracks.flatMap((track) => track.items).find((i) => i.id === itemId)?.status,
+    ).toBe('ready');
+
+    // The whole scene folder disappears from disk — the exact state behind
+    // "ENOENT: no such file or directory, scandir …/scenes/<slug>/src".
+    const project = await container.queries.getProject(actor, projectId);
+    await fs.rm(path.join(project.projectAbsPath, 'scenes', 'smoke-scene'), {
+      recursive: true,
+      force: true,
+    });
+
+    // Compiling (and the preview build it queues) must self-heal: the
+    // sources come back from git, the timeline recompiles, the bundle
+    // builds — no raw ENOENT anywhere.
+    const compiled = await container.timeline.compile(sceneId);
+    expect(compiled.isOk()).toBe(true);
+    await drainQueue();
+
+    const allJobs = await database.db.select().from(job).all();
+    const scenePreviewJobs = allJobs.filter(
+      (jobRow) =>
+        jobRow.kind === 'preview' &&
+        (jobRow.payload as Record<string, unknown> | null)?.sceneId === sceneId,
+    );
+    expect(scenePreviewJobs.length).toBeGreaterThan(0);
+    expect(scenePreviewJobs.every((jobRow) => jobRow.status === 'succeeded')).toBe(true);
+
+    // The ready item's component was restored from git, not demoted.
+    timeline = await container.queries.getSceneTimeline(actor, sceneId);
+    const healed = timeline.tracks.flatMap((track) => track.items).find((i) => i.id === itemId);
+    expect(healed?.status).toBe('ready');
+    const entry = await container.queries.getSceneFileContent(
+      actor,
+      sceneId,
+      `items/${itemId}/index.tsx`,
+    );
+    expect(entry).toContain('useCurrentFrame');
+
+    // And the rebuilt bundle really plays the component.
+    const bundle = await fs.readFile(
+      path.join(project.projectAbsPath, '.preview', sceneId, 'bundle.js'),
+      'utf8',
+    );
+    expect(bundle).toContain(HEADLINE);
+    expect(bundle).not.toContain('>Ready<');
+  }, 120_000);
+
   it('leaves the workspace in a consistent state', async () => {
     const tmp = await fs.realpath(os.tmpdir());
     expect(tmp.length).toBeGreaterThan(0);

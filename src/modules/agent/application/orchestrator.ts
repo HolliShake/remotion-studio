@@ -88,6 +88,19 @@ export const runAgentGenerationJob =
     const narrate = (message: string): Promise<void> =>
       ctx.emit({ type: 'agent-message', message, ...scope });
 
+    // Self-repair before any work: a scene whose sources are missing on
+    // disk (deleted, partial restore, crashed scaffold) is restored from
+    // git or re-scaffolded, so typecheck/still validation never hits raw
+    // filesystem errors for a scene the database still knows about.
+    if (
+      (await deps.workspace.ensureSceneSources(context.projectAbsPath, context.scene)) ===
+      'restored'
+    ) {
+      await narrate(
+        "The scene's source folder was missing on disk — I restored it from the project's git history (or re-scaffolded it) before generating.",
+      );
+    }
+
     /**
      * Times and logs one orchestrator-level command (typecheck, still
      * render, timeline compile, git) for the verbose activity feed.
@@ -218,7 +231,8 @@ export const runAgentGenerationJob =
       await ctx.emit({
         type: 'typecheck',
         ok: typecheck.ok,
-        errors: typecheck.errors.slice(0, 25),
+        // All errors, untruncated — the activity feed shows them verbatim.
+        errors: typecheck.errors,
         ...scope,
       });
       if (!typecheck.ok) {

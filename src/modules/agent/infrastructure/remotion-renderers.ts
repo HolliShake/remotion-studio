@@ -20,7 +20,11 @@ const sceneEntry = (projectAbsPath: string, sceneSlug: string): string =>
 const sceneSourceFingerprint = async (srcDir: string): Promise<string> => {
   const files: string[] = [];
   const walk = async (directory: string): Promise<void> => {
-    const entries = await fs.readdir(directory, { withFileTypes: true });
+    // A scene whose folder is missing on disk has nothing to hash — the
+    // empty fingerprint lets the caller fail with a proper "entry point
+    // missing" error (and the preview/render self-repair re-scaffold it)
+    // instead of a raw ENOENT.
+    const entries = await fs.readdir(directory, { withFileTypes: true }).catch(() => []);
     for (const entry of entries) {
       const absPath = path.join(directory, entry.name);
       if (entry.isDirectory()) {
@@ -48,7 +52,8 @@ const clearProjectWebpackCaches = async (
   clearCache: (root: string, environment: 'production') => Promise<void>,
 ): Promise<void> => {
   const scenesDir = path.join(projectAbsPath, 'scenes');
-  const entries = await fs.readdir(scenesDir, { withFileTypes: true });
+  // The whole scenes/ folder may be missing (fresh or wiped workspace).
+  const entries = await fs.readdir(scenesDir, { withFileTypes: true }).catch(() => []);
   await Promise.all(
     entries
       .filter((entry) => entry.isDirectory())
