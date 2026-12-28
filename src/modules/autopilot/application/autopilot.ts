@@ -348,6 +348,7 @@ export const runProjectAutopilot = (deps: AutopilotDeps) => {
     )) {
       if (event.type === 'status') planText += event.message;
     }
+    if (signal.aborted) return ok();
     if (planText.trim().length === 0) {
       return err(new BadRequestError('The planning agent returned an empty plan. Try again.'));
     }
@@ -364,6 +365,7 @@ export const runProjectAutopilot = (deps: AutopilotDeps) => {
     const queuedJobIds: string[] = [];
     const failedScenes: string[] = [];
     for (const scenePlan of plan.scenes) {
+      if (signal.aborted) return ok();
       try {
         const created = await deps.createScene(actor, {
           projectId,
@@ -379,6 +381,7 @@ export const runProjectAutopilot = (deps: AutopilotDeps) => {
           });
           continue;
         }
+        if (signal.aborted) return ok();
         const sceneId = (created.value as { id: string }).id;
         const timeline = await getSceneTimeline({
           tracks: deps.tracks,
@@ -386,6 +389,7 @@ export const runProjectAutopilot = (deps: AutopilotDeps) => {
           scenes: deps.scenes,
         })(actor, sceneId);
         for (const itemPlan of scenePlan.items) {
+          if (signal.aborted) return ok();
           const track = timeline.tracks.find((t) => t.type === itemPlan.trackType);
           if (!track) continue;
           const item = await deps.createTrackItem(actor, {
@@ -396,6 +400,7 @@ export const runProjectAutopilot = (deps: AutopilotDeps) => {
             durationInFrames: Math.min(itemPlan.durationInFrames, AUTOPILOT_MAX_ITEM_FRAMES),
           });
           if (item.isErr()) continue; // overlap or cap: skip, keep the rest
+          if (signal.aborted) return ok();
           const { jobId } = await deps.queue.enqueue({
             projectId,
             kind: 'agent',
@@ -422,6 +427,7 @@ export const runProjectAutopilot = (deps: AutopilotDeps) => {
     // the final renderable output. Failsafe like the scenes above: an error
     // here is reported but never aborts the run.
     let finalCutNote = '';
+    if (signal.aborted) return ok();
     try {
       const finalCut = await assembleFinalCut(deps, actor, projectId, emit);
       if (finalCut.message && finalCut.sceneId) {
@@ -458,6 +464,7 @@ export const runProjectAutopilot = (deps: AutopilotDeps) => {
       '',
       memorySection,
     ].join('\n');
+    if (signal.aborted) return ok();
     try {
       await deps.workspace.writeMemoryFile(project.projectAbsPath, nextMemory);
     } catch (error) {

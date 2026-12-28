@@ -191,8 +191,11 @@ export const createRunJob = (container: StudioContainer) => {
     isCancelled: () => Promise<boolean>,
   ): Promise<void> => {
     const payload = (row.payload ?? {}) as Record<string, unknown>;
-    const emit = (data: { type: string } & Record<string, unknown>) =>
-      container.events.append(row.id, data);
+    const emit = async (data: { type: string } & Record<string, unknown>) => {
+      if (await container.events.getStatus(row.id)) {
+        await container.events.append(row.id, data);
+      }
+    };
 
     switch (row.kind) {
       case 'preview': {
@@ -601,19 +604,47 @@ export const createRunJob = (container: StudioContainer) => {
     });
     await emit({ type: 'status', status: 'running', attempt, maxAttempts: maxJobAttempts() });
 
+    const jobPayload = (row.payload ?? {}) as Record<string, unknown>;
     const cancelController = new AbortController();
+    const isCancelled = async () => {
+      if (await container.events.isCancelled(row.id)) return true;
+      const owner = await db
+        .select({ id: project.id })
+        .from(project)
+        .where(eq(project.id, row.projectId))
+        .get();
+      if (!owner) return true;
+      if (typeof jobPayload.sceneId === 'string') {
+        const sceneRow = await db
+          .select({ id: scene.id })
+          .from(scene)
+          .where(eq(scene.id, jobPayload.sceneId))
+          .get();
+        if (!sceneRow) return true;
+      }
+      if (typeof jobPayload.itemId === 'string') {
+        const itemRow = await db
+          .select({ id: trackItem.id })
+          .from(trackItem)
+          .where(eq(trackItem.id, jobPayload.itemId))
+          .get();
+        if (!itemRow) return true;
+      }
+      return false;
+    };
     const cancelTimer = setInterval(() => {
-      void container.events.isCancelled(row.id).then((cancelled) => {
+      void isCancelled().then((cancelled) => {
         if (cancelled) cancelController.abort();
       });
     }, 1500);
     const signal = AbortSignal.any([dequeued.abortSignal, cancelController.signal]);
-    const isCancelled = () => container.events.isCancelled(row.id);
 
     try {
       await dispatch(row, signal, isCancelled);
       clearInterval(cancelTimer);
-      if (signal.aborted && (await isCancelled())) {
+      const currentStatus = await container.events.getStatus(row.id);
+      if (!currentStatus) return;
+      if (currentStatus === 'cancelled' || (await isCancelled())) {
         await container.events.setStatus(row.id, 'cancelled');
         await emit({ type: 'status', status: 'cancelled' });
         await emit({
@@ -636,7 +667,14 @@ export const createRunJob = (container: StudioContainer) => {
       });
     } catch (error) {
       clearInterval(cancelTimer);
-      if (isJobCancelledError(error) || signal.aborted) {
+      const currentStatus = await container.events.getStatus(row.id);
+      if (!currentStatus) return;
+      if (
+        isJobCancelledError(error) ||
+        signal.aborted ||
+        currentStatus === 'cancelled' ||
+        (await isCancelled())
+      ) {
         await container.events.setStatus(row.id, 'cancelled');
         await emit({ type: 'status', status: 'cancelled' });
         await emit({

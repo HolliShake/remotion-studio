@@ -10,7 +10,8 @@ import {
 } from '../domain/scene';
 import type { FileWorkspace, ProjectRepository } from '@/modules/projects/application/ports';
 import type { ScenePatch, SceneRepository } from './ports';
-import type { TimelineService } from '@/modules/timeline/application/ports';
+import type { TimelineService, TrackItemRepository } from '@/modules/timeline/application/ports';
+import type { JobQueue } from '@/server/jobs/queue';
 
 export type CreateSceneCommand = {
   projectId: string;
@@ -131,7 +132,13 @@ export const updateScene =
 export type DeleteSceneCommand = { sceneId: string };
 
 export const deleteScene =
-  (deps: { scenes: SceneRepository; projects: ProjectRepository; workspace: FileWorkspace }) =>
+  (deps: {
+    scenes: SceneRepository;
+    projects: ProjectRepository;
+    workspace: FileWorkspace;
+    items: TrackItemRepository;
+    queue: JobQueue;
+  }) =>
   async (actor: Actor, cmd: DeleteSceneCommand): Promise<CommandResult<void>> => {
     const scene = await deps.scenes.findByIdForUser(actor, cmd.sceneId);
     if (!scene) return err(new NotFoundError('scene'));
@@ -146,6 +153,12 @@ export const deleteScene =
         ),
       );
     }
+    const items = await deps.items.listBySceneForUser(actor, scene.id);
+    await deps.queue.cancelForResources(project.id, {
+      sceneIds: [scene.id],
+      itemIds: items.map((item) => item.id),
+      cancelProjectScoped: true,
+    });
     await deps.scenes.delete(actor, cmd.sceneId);
     await deps.workspace.deleteScene(project.projectAbsPath, scene);
     return ok();

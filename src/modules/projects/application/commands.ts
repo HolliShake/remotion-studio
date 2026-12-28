@@ -73,10 +73,11 @@ export const updateProject =
 export type DeleteProjectCommand = { projectId: string };
 
 export const deleteProject =
-  (deps: { projects: ProjectRepository; workspace: FileWorkspace }) =>
+  (deps: { projects: ProjectRepository; workspace: FileWorkspace; queue: JobQueue }) =>
   async (actor: Actor, cmd: DeleteProjectCommand): Promise<CommandResult<void>> => {
     const project = await deps.projects.findByIdForUser(actor, cmd.projectId);
     if (!project) return err(new NotFoundError('project'));
+    await deps.queue.cancelForResources(project.id);
     await deps.projects.delete(actor, cmd.projectId);
     await deps.workspace.deleteProject(actor.userId, cmd.projectId, project.projectAbsPath);
     return ok();

@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { buildDBClient, SqliteQueue } from 'liteque';
 import { NotFoundError } from '@/shared/errors';
 import { env } from '@/env';
@@ -17,6 +17,14 @@ export interface EnqueueJobInput {
 export interface JobQueue {
   enqueue(input: EnqueueJobInput): Promise<{ jobId: string }>;
   cancel(jobId: string): Promise<void>;
+  cancelForResources(
+    projectId: string,
+    resources?: {
+      sceneIds?: readonly string[];
+      itemIds?: readonly string[];
+      cancelProjectScoped?: boolean;
+    },
+  ): Promise<void>;
 }
 
 /** What the worker receives from liteque: our job id. */
@@ -85,6 +93,37 @@ export const createJobQueue = (db: Db): JobQueue => ({
         data: { type: 'status', status: 'cancelled' },
       });
       // The worker checks the job status between steps and stops cooperatively.
+    }
+  },
+
+  cancelForResources: async (projectId, resources) => {
+    const activeJobs = await db
+      .select({ id: job.id, status: job.status, kind: job.kind, payload: job.payload })
+      .from(job)
+      .where(and(eq(job.projectId, projectId), inArray(job.status, ['queued', 'running'])));
+    const sceneIds = new Set(resources?.sceneIds ?? []);
+    const itemIds = new Set(resources?.itemIds ?? []);
+    const matchingJobs = activeJobs.filter((row) => {
+      const { payload } = row;
+      if (!resources) return true;
+      const jobPayload = payload as Record<string, unknown>;
+      return (
+        (typeof jobPayload.sceneId === 'string' && sceneIds.has(jobPayload.sceneId)) ||
+        (typeof jobPayload.itemId === 'string' && itemIds.has(jobPayload.itemId)) ||
+        (resources.cancelProjectScoped &&
+          (jobPayload.scope === 'project' || row.kind === 'autopilot'))
+      );
+    });
+
+    for (const row of matchingJobs) {
+      await db
+        .update(job)
+        .set({ status: 'cancelled' })
+        .where(and(eq(job.id, row.id), inArray(job.status, ['queued', 'running'])));
+      await db.insert(jobEvent).values({
+        jobId: row.id,
+        data: { type: 'status', status: 'cancelled' },
+      });
     }
   },
 });
