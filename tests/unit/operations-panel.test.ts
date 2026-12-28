@@ -148,4 +148,38 @@ describe('orchestrator activity display', () => {
       'Exporting 2 scenes.',
     );
   });
+
+  it('shows preview build phases and keeps only the latest consecutive module update', () => {
+    const entries = buildActivityEntries([
+      { ...base, jobKind: 'preview', type: 'build', message: 'Building the preview bundle.' },
+      {
+        ...base,
+        jobKind: 'preview',
+        type: 'build-progress',
+        message: 'Bundling module 1: scenes/intro/src/timeline.generated.tsx',
+      },
+      {
+        ...base,
+        jobKind: 'preview',
+        type: 'build-progress',
+        message: 'Bundling module 8: node_modules/remotion/dist/index.js',
+      },
+      {
+        ...base,
+        jobKind: 'preview',
+        type: 'build-complete',
+        message: 'Preview bundle ready · Intro',
+      },
+    ]);
+
+    const milestones = entries.filter(
+      (entry): entry is Extract<ActivityEntry, { kind: 'milestone' }> => entry.kind === 'milestone',
+    );
+    expect(milestones.map(({ label }) => label)).toEqual([
+      'Building the preview bundle.',
+      'Bundling module 8: node_modules/remotion/dist/index.js',
+      'Preview bundle ready · Intro',
+    ]);
+    expect(milestones.map(({ state }) => state)).toEqual(['active', 'active', 'ok']);
+  });
 });

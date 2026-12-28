@@ -124,15 +124,22 @@ export const createRunJob = (container: StudioContainer) => {
           .get();
         if (!sceneRow) throw new Error('The scene no longer exists.');
         await emit({ type: 'build', message: 'Building the preview bundle.' });
-        await createPreviewBuilder().build({
-          sceneId: sceneRow.scene.id,
-          projectId: sceneRow.scene.projectId,
-          projectAbsPath: sceneRow.projectAbsPath,
-          slug: sceneRow.scene.slug,
-          fps: sceneRow.scene.fps,
-          width: sceneRow.scene.width,
-          height: sceneRow.scene.height,
-          durationInFrames: sceneRow.scene.durationInFrames,
+        await createPreviewBuilder().build(
+          {
+            sceneId: sceneRow.scene.id,
+            projectId: sceneRow.scene.projectId,
+            projectAbsPath: sceneRow.projectAbsPath,
+            slug: sceneRow.scene.slug,
+            fps: sceneRow.scene.fps,
+            width: sceneRow.scene.width,
+            height: sceneRow.scene.height,
+            durationInFrames: sceneRow.scene.durationInFrames,
+          },
+          async (message) => emit({ type: 'build-progress', message }),
+        );
+        await emit({
+          type: 'build-complete',
+          message: `Preview bundle ready · ${sceneRow.scene.title}`,
         });
         return;
       }

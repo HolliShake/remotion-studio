@@ -344,8 +344,18 @@ export const buildActivityEntries = (events: OperationalEvent[]): ActivityEntry[
         break;
       }
 
-      case 'build': {
-        // Redundant with the "Building preview" job card — skip.
+      case 'build':
+      case 'build-progress':
+      case 'build-complete': {
+        closeThinking(at);
+        push({
+          kind: 'milestone',
+          id: `build-${jobId}-${entries.length}`,
+          jobId,
+          label: stringOrUndefined(event.message) ?? 'Building preview bundle.',
+          state: event.type === 'build-complete' ? 'ok' : 'active',
+          at,
+        });
         break;
       }
 
@@ -462,9 +472,17 @@ export const buildActivityEntries = (events: OperationalEvent[]): ActivityEntry[
 
   // Collapse consecutive progress milestones into the latest one.
   return entries.filter((entry, index) => {
-    if (entry.kind !== 'milestone' || !entry.label.startsWith('Rendering · ')) return true;
+    if (
+      entry.kind !== 'milestone' ||
+      (!entry.label.startsWith('Rendering · ') && !entry.label.startsWith('Bundling module '))
+    ) {
+      return true;
+    }
     const next = entries[index + 1];
-    return !(next?.kind === 'milestone' && next.label.startsWith('Rendering · '));
+    return !(
+      next?.kind === 'milestone' &&
+      (next.label.startsWith('Rendering · ') || next.label.startsWith('Bundling module '))
+    );
   });
 };
 

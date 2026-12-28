@@ -475,4 +475,73 @@ describe('studio pipeline: project → scene → item → generation', () => {
     const movedAgain = await container.commands.moveTrackItem(actor, { itemId, startFrame: 45 });
     expect(movedAgain.isOk()).toBe(true);
   });
+
+  it('does not mark a prompt item ready when the agent never creates its component', async () => {
+    const projectResult = await container.commands.createProject(actor, {
+      name: 'Missing Component Guard',
+    });
+    if (projectResult.isErr()) throw projectResult.error;
+    const projectId = projectResult.value.id;
+
+    const sceneResult = await container.commands.createScene(actor, {
+      projectId,
+      title: 'Missing Component',
+    });
+    if (sceneResult.isErr()) throw sceneResult.error;
+    const sceneId = sceneResult.value.id;
+    const timeline = await container.queries.getSceneTimeline(actor, sceneId);
+    const videoTrack = timeline.tracks.find((track) => track.type === 'video');
+    if (!videoTrack) throw new Error('Expected the new scene to have a video track.');
+
+    const itemResult = await container.commands.createTrackItem(actor, {
+      trackId: videoTrack.id,
+      source: 'prompt',
+      prompt: 'A generated clip with no component output',
+      startFrame: 0,
+      durationInFrames: 90,
+    });
+    if (itemResult.isErr()) throw itemResult.error;
+    const itemId = itemResult.value.itemId;
+    const queued = await container.commands.queueGenerateItem(actor, { itemId });
+    if (queued.isErr()) throw queued.error;
+
+    const events: Record<string, unknown>[] = [];
+    const run = runAgentGenerationJob({
+      contextLoader: createSceneContextLoader(database.db),
+      workspace: container.workspace,
+      typeChecker: createTypeChecker(),
+      stillRenderer: { renderStill: async () => '/tmp/unused-still.png' },
+      timeline: container.timeline,
+      saveItemState: (item) => saveItemStateUnscoped(database.db, item),
+      createAgentRuntime: () => ({
+        name: 'empty-runtime',
+        async *run() {
+          yield { type: 'status' as const, message: 'Finished without writing a file.' };
+        },
+      }),
+    });
+
+    await expect(
+      run({
+        jobId: queued.value.jobId,
+        itemId,
+        projectId,
+        signal: new AbortController().signal,
+        isCancelled: async () => false,
+        emit: async (data) => {
+          events.push(data);
+        },
+      }),
+    ).rejects.toThrow('Generation failed after');
+
+    const result = await container.queries.getSceneTimeline(actor, sceneId);
+    expect(result.tracks.find((track) => track.id === videoTrack.id)?.items[0]?.status).toBe(
+      'failed',
+    );
+    expect(
+      events.some(
+        (event) => event.type === 'agent-error' && String(event.error).includes('was not created'),
+      ),
+    ).toBe(true);
+  });
 });

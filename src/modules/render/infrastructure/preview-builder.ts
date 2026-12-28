@@ -52,9 +52,10 @@ const INDEX_HTML = `<!doctype html>
  * `@remotion/player`, written to `<project>/.preview/<sceneId>/`.
  */
 export const createPreviewBuilder = (): PreviewBuilder => ({
-  async build(input) {
+  async build(input, onProgress) {
     const projectRoot = input.projectAbsPath;
     const outDir = path.join(projectRoot, '.preview', input.sceneId);
+    await onProgress?.('Preparing preview entry point.');
     await fs.mkdir(outDir, { recursive: true });
 
     const mountRuntime = path.join(__dirname, 'preview-runtime', 'mount.tsx');
@@ -75,6 +76,25 @@ export const createPreviewBuilder = (): PreviewBuilder => ({
     const entryPath = path.join(outDir, 'entry.tsx');
     await fs.writeFile(entryPath, entry, 'utf8');
 
+    let loadedModules = 0;
+    let lastProgressAt = 0;
+    const progressPlugin: Plugin = {
+      name: 'studio-preview-progress',
+      setup(build) {
+        build.onLoad({ filter: /.*/ }, async (args) => {
+          loadedModules += 1;
+          const now = Date.now();
+          if (onProgress && (loadedModules === 1 || now - lastProgressAt >= 750)) {
+            lastProgressAt = now;
+            const modulePath = path.relative(projectRoot, args.path) || path.basename(args.path);
+            await onProgress(`Bundling module ${loadedModules}: ${modulePath}`);
+          }
+          return null;
+        });
+      },
+    };
+
+    await onProgress?.('Bundling scene and dependencies.');
     await build({
       entryPoints: [entryPath],
       bundle: true,
@@ -94,10 +114,11 @@ export const createPreviewBuilder = (): PreviewBuilder => ({
         }),
         'process.env.NODE_ENV': '"production"',
       },
-      plugins: [createImportGuard(path.resolve(projectRoot))],
+      plugins: [createImportGuard(path.resolve(projectRoot)), progressPlugin],
       logLevel: 'silent',
     });
 
+    await onProgress?.('Writing preview player files.');
     await fs.writeFile(path.join(outDir, 'index.html'), INDEX_HTML, 'utf8');
     // The entry is only needed for the build.
     await fs.rm(entryPath, { force: true });

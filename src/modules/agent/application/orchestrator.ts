@@ -160,6 +160,25 @@ export const runAgentGenerationJob =
       }
 
       await assertNotCancelled(ctx);
+      if (
+        !(await deps.workspace.itemEntryFileExists(
+          context.projectAbsPath,
+          context.scene.slug,
+          context.item.id,
+        ))
+      ) {
+        lastError = `The required item component src/items/${context.item.id}/${ITEM_ENTRY_FILE} was not created.`;
+        await ctx.emit({ type: 'agent-error', attempt, error: lastError, ...scope });
+        await narrate(
+          'The item component is missing — I need to create it before validating the clip.',
+        );
+        userPrompt = repairPrompt(
+          userPrompt,
+          `Create src/items/${context.item.id}/${ITEM_ENTRY_FILE} using write_file, then finish the component.`,
+        );
+        continue;
+      }
+
       const typecheck = await deps.typeChecker.checkScene(
         context.projectAbsPath,
         context.scene.slug,
