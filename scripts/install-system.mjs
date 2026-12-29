@@ -11,6 +11,7 @@ import {
   readlinkSync,
   readdirSync,
   rmSync,
+  renameSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -197,6 +198,8 @@ const updateEnvValue = (contents, key, value, shouldReplace = () => false) => {
   return contents.replace(pattern, `${key}=${value}`);
 };
 const readEnvValue = (contents, key) => contents.match(new RegExp(`^${key}=(.*)$`, 'm'))?.[1] ?? '';
+const serializeEnvValue = (value) =>
+  /^[A-Za-z0-9_./:@+-]+$/.test(value) ? value : JSON.stringify(value);
 const setLocalUrlPort = (contents, key, port, defaults) =>
   updateEnvValue(
     contents,
@@ -242,6 +245,15 @@ if (!existsSync(configFile)) {
 }
 
 let config = readFileSync(configFile, 'utf8');
+if (existsSync(sourceConfigFile)) {
+  const sourceValues = parseEnv(readFileSync(sourceConfigFile, 'utf8'));
+  const installedValues = parseEnv(config);
+  for (const [key, value] of Object.entries(sourceValues)) {
+    if (value && !installedValues[key]?.trim()) {
+      config = updateEnvValue(config, key, serializeEnvValue(value), () => true);
+    }
+  }
+}
 let port = readEnvValue(config, 'PORT');
 if (!port || port === '3000') {
   port = '3210';
@@ -316,7 +328,21 @@ const runNpm = (args) => {
 };
 
 process.stdout.write(`Installing Remotion Studio under ${installDir}...\n`);
+const remotionBrowserCache = path.join(installDir, 'node_modules', '.remotion');
+const preservedBrowserCache = path.join(installDir, '.remotion-browser-cache');
+if (!existsSync(preservedBrowserCache) && existsSync(remotionBrowserCache)) {
+  renameSync(remotionBrowserCache, preservedBrowserCache);
+}
 runNpm(['ci', '--include=dev']);
+if (existsSync(preservedBrowserCache)) {
+  mkdirSync(path.dirname(remotionBrowserCache), { recursive: true });
+  if (existsSync(remotionBrowserCache)) {
+    cpSync(preservedBrowserCache, remotionBrowserCache, { recursive: true, force: true });
+    rmSync(preservedBrowserCache, { recursive: true, force: true });
+  } else {
+    renameSync(preservedBrowserCache, remotionBrowserCache);
+  }
+}
 runNpm(['run', 'remotion:browser:ensure']);
 runNpm(['run', 'build']);
 
