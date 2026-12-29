@@ -4,6 +4,9 @@ import { createHash } from 'node:crypto';
 import type { StillRenderer } from '../application/ports';
 import type { VideoRenderer } from '@/modules/render/application/ports';
 import { logger } from '@/server/logger';
+import { env } from '@/env';
+import { parseFile } from 'music-metadata';
+import type { RenderMediaOptions } from '@remotion/renderer';
 
 /** One render at a time: renders are heavy. */
 let renderChain: Promise<unknown> = Promise.resolve();
@@ -11,6 +14,63 @@ const queueRender = <T>(task: () => Promise<T>): Promise<T> => {
   const next = renderChain.then(task, task);
   renderChain = next.catch(() => undefined);
   return next;
+};
+
+const browser = () => ({ browserExecutable: env.REMOTION_BROWSER_EXECUTABLE ?? null });
+
+/** Delivery settings accepted by web players and social platforms. */
+export const productionEncoding = () =>
+  ({
+    codec: 'h264',
+    crf: env.RENDER_CRF,
+    pixelFormat: 'yuv420p',
+    imageFormat: 'jpeg',
+    jpegQuality: 95,
+    colorSpace: 'bt709',
+    audioCodec: 'aac',
+    audioBitrate: '320k',
+    enforceAudioTrack: true,
+    concurrency: env.RENDER_CONCURRENCY ?? null,
+  }) as const;
+
+/** A truncated or empty file must never be reported as a finished export. */
+export const verifyVideo = async (file: string, expectedSeconds: number): Promise<void> => {
+  const { size } = await fs.stat(file);
+  const { format } = await parseFile(file, { duration: true });
+  const actual = format.duration ?? 0;
+  if (size === 0 || Math.abs(actual - expectedSeconds) > 0.5) {
+    throw new Error(
+      `The rendered video is incomplete (${actual.toFixed(2)}s, expected ${expectedSeconds.toFixed(2)}s).`,
+    );
+  }
+};
+
+/** Renders to a hidden partial file, verifies it, then publishes atomically. */
+const renderVerified = async (
+  options: Omit<RenderMediaOptions, 'codec' | 'outputLocation'>,
+  output: string,
+  signal: AbortSignal | undefined,
+): Promise<void> => {
+  signal?.throwIfAborted();
+  const { renderMedia, makeCancelSignal } = await import('@remotion/renderer');
+  const { cancelSignal, cancel } = makeCancelSignal();
+  signal?.addEventListener('abort', cancel, { once: true });
+  const partial = path.join(path.dirname(output), `.partial-${path.basename(output)}`);
+  try {
+    await renderMedia({
+      ...options,
+      ...productionEncoding(),
+      ...browser(),
+      cancelSignal,
+      outputLocation: partial,
+    });
+    const { durationInFrames, fps } = options.composition;
+    await verifyVideo(partial, durationInFrames / fps);
+    await fs.rename(partial, output);
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+    await fs.rm(partial, { force: true });
+  }
 };
 
 const sceneEntry = (projectAbsPath: string, sceneSlug: string): string =>
@@ -35,7 +95,10 @@ const sceneSourceFingerprint = async (srcDir: string): Promise<string> => {
     }
   };
 
-  await walk(srcDir);
+  // Every scene: nested scene references import sibling sources.
+  const scenesDir = path.resolve(srcDir, '..', '..');
+  const siblings = await fs.readdir(scenesDir).catch(() => []);
+  for (const sibling of siblings) await walk(path.join(scenesDir, sibling, 'src'));
   const hash = createHash('sha256');
   for (const file of files.sort()) {
     hash.update(path.relative(srcDir, file));
@@ -71,6 +134,7 @@ const bundleScene = async (projectAbsPath: string, sceneSlug: string): Promise<s
   const entry = sceneEntry(projectAbsPath, sceneSlug);
   const fingerprint = await sceneSourceFingerprint(path.dirname(entry));
   const cacheKey = `${projectAbsPath}:${sceneSlug}`;
+  if (process.platform === 'win32') bundleCache.delete(cacheKey);
   const cached = bundleCache.get(cacheKey);
   if (cached && cached.fingerprint === fingerprint) return cached.serveUrl;
 
@@ -78,6 +142,9 @@ const bundleScene = async (projectAbsPath: string, sceneSlug: string): Promise<s
   await clearProjectWebpackCaches(projectAbsPath, BundlerInternals.clearCache);
   const serveUrl = await bundle({
     entryPoint: entry,
+    // Link instead of copying the project (renders, stills, assets) each time;
+    // newly added assets are then visible to a cached bundle too.
+    symlinkPublicDir: process.platform !== 'win32',
     onProgress: () => undefined,
     // publicDir = the project root, so staticFile('assets/…') resolves.
     publicDir: projectAbsPath,
@@ -97,6 +164,7 @@ export const createStillRenderer = (): StillRenderer => ({
         serveUrl,
         id: sceneId,
         inputProps: {},
+        ...browser(),
       });
       const outDir = path.join(projectAbsPath, '.stills');
       await fs.mkdir(outDir, { recursive: true });
@@ -107,6 +175,7 @@ export const createStillRenderer = (): StillRenderer => ({
         output,
         frame: Math.min(frame, Math.max(0, composition.durationInFrames - 1)),
         inputProps: {},
+        ...browser(),
       });
       logger.debug({ output }, 'still rendered');
       return output;
@@ -115,31 +184,34 @@ export const createStillRenderer = (): StillRenderer => ({
 });
 
 export const createVideoRenderer = (): VideoRenderer => ({
-  async renderScene({ projectAbsPath, scene, onProgress }) {
+  async renderScene({ projectAbsPath, scene, onProgress, signal }) {
     return queueRender(async () => {
       const serveUrl = await bundleScene(projectAbsPath, scene.slug);
-      const { selectComposition, renderMedia } = await import('@remotion/renderer');
+      const { selectComposition } = await import('@remotion/renderer');
       const composition = await selectComposition({
         serveUrl,
         id: scene.sceneId,
         inputProps: {},
+        ...browser(),
       });
       const rendersDir = path.join(projectAbsPath, 'renders');
       await fs.mkdir(rendersDir, { recursive: true });
       const output = path.join(rendersDir, `${scene.slug}-${Date.now()}.mp4`);
-      await renderMedia({
-        composition,
-        serveUrl,
-        codec: 'h264',
-        outputLocation: output,
-        inputProps: {},
-        onProgress: ({ progress }) => onProgress(progress),
-      });
+      await renderVerified(
+        {
+          composition,
+          serveUrl,
+          inputProps: {},
+          onProgress: ({ progress }) => onProgress(progress),
+        },
+        output,
+        signal,
+      );
       return output;
     });
   },
 
-  async renderProject({ projectAbsPath, scenes, onProgress }) {
+  async renderProject({ projectAbsPath, scenes, onProgress, signal }) {
     return queueRender(async () => {
       if (scenes.length === 0) throw new Error('The project has no scenes to export.');
       const fpsSet = new Set(scenes.map((scene) => scene.fps));
@@ -204,24 +276,28 @@ export const createVideoRenderer = (): VideoRenderer => ({
         entryPoint: path.join(srcDir, 'index.tsx'),
         onProgress: () => undefined,
         publicDir: projectAbsPath,
+        symlinkPublicDir: process.platform !== 'win32',
         webpackOverride: (config) => config,
       });
       const composition = await renderer.selectComposition({
         serveUrl,
         id: 'project-export',
         inputProps: {},
+        ...browser(),
       });
       const rendersDir = path.join(projectAbsPath, 'renders');
       await fs.mkdir(rendersDir, { recursive: true });
       const output = path.join(rendersDir, `export-${Date.now()}.mp4`);
-      await renderer.renderMedia({
-        composition,
-        serveUrl,
-        codec: 'h264',
-        outputLocation: output,
-        inputProps: {},
-        onProgress: ({ progress }) => onProgress(progress),
-      });
+      await renderVerified(
+        {
+          composition,
+          serveUrl,
+          inputProps: {},
+          onProgress: ({ progress }) => onProgress(progress),
+        },
+        output,
+        signal,
+      );
       return output;
     });
   },

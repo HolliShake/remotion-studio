@@ -26,6 +26,10 @@ import { runProjectAutopilot } from '@/modules/autopilot/application/autopilot';
 import { releaseItemsOfFailedJob } from '@/server/jobs/failsafe';
 import { maxJobAttempts } from '@/server/jobs/attempts';
 import { requeueJob } from '@/server/jobs/recovery';
+import { createFileCheckpointStore } from '@/server/jobs/checkpoints';
+import { NonRetryableJobError } from '@/server/jobs/non-retryable';
+import { assertRenderable, type PreflightScene } from '@/modules/render/application/preflight';
+import { env } from '@/env';
 import { createProjectRepository } from '@/modules/projects/infrastructure/project-repository';
 import { createSceneRepository } from '@/modules/scenes/infrastructure/scene-repository';
 import { createTrackRepository } from '@/modules/timeline/infrastructure/track-repository';
@@ -210,6 +214,39 @@ const quarantineBrokenItem = async (
  */
 export const createRunJob = (container: StudioContainer) => {
   const db = container.db;
+  const checkpoints = createFileCheckpointStore();
+
+  /** Blocks exports that would ship placeholders or mismatched formats. */
+  const preflight = async (
+    projectId: string,
+    rootSceneIds: string[],
+    emit: (data: { type: string } & Record<string, unknown>) => Promise<void>,
+  ): Promise<void> => {
+    const scenes = new Map<string, PreflightScene>();
+    for (const sceneRow of await db
+      .select()
+      .from(scene)
+      .where(eq(scene.projectId, projectId))
+      .all()) {
+      const items = await db
+        .select({ item: trackItem })
+        .from(trackItem)
+        .innerJoin(track, eq(trackItem.trackId, track.id))
+        .where(eq(track.sceneId, sceneRow.id))
+        .all();
+      scenes.set(sceneRow.id, { ...sceneRow, items: items.map((row) => row.item) });
+    }
+    const warnings = assertRenderable(rootSceneIds, scenes, {
+      allowDraft: env.RENDER_ALLOW_DRAFT,
+    });
+    if (warnings.length > 0) {
+      await emit({
+        type: 'validation-warning',
+        message: `Draft export: ${warnings.length} clip(s) are not ready.`,
+        error: warnings.join('\n'),
+      });
+    }
+  };
 
   const dispatch = async (
     row: Job,
@@ -334,8 +371,12 @@ export const createRunJob = (container: StudioContainer) => {
       case 'render': {
         const scope = z.enum(['scene', 'project']).parse(payload.scope);
         const renderer = createVideoRenderer();
+        let lastPercent = -1;
         const emitProgress = (value: number) => {
-          void emit({ type: 'render-progress', value: Math.round(value * 100) });
+          const percent = Math.round(value * 100);
+          if (percent === lastPercent) return; // one event per percent, not per frame
+          lastPercent = percent;
+          void emit({ type: 'render-progress', value: percent });
         };
         /** Renders with a timed command log entry for the verbose feed. */
         const renderWithLog = async <T>(command: string, fn: () => Promise<T>): Promise<T> => {
@@ -360,6 +401,7 @@ export const createRunJob = (container: StudioContainer) => {
           const sceneId = z.string().parse(payload.sceneId);
           const sceneRow = await loadSceneWithProject(db, sceneId);
           if (!sceneRow) throw new Error('The scene no longer exists.');
+          await preflight(row.projectId, [sceneId], emit);
           await emit({
             type: 'render-start',
             message: `Rendering scene "${sceneRow.scene.title}".`,
@@ -372,12 +414,14 @@ export const createRunJob = (container: StudioContainer) => {
                 projectAbsPath: sceneRow.projectAbsPath,
                 scene: toSceneInput(sceneRow.scene, sceneRow.projectAbsPath),
                 onProgress: emitProgress,
+                signal,
               }),
             );
           let output: string;
           try {
             output = await renderOnce();
           } catch (error) {
+            if (signal.aborted) throw error;
             // Self-repair: a stale or broken timeline is the most common
             // render failure — recompile from the database and retry once.
             await emit({
@@ -407,6 +451,11 @@ export const createRunJob = (container: StudioContainer) => {
         const scenes = (
           await db.select().from(scene).where(eq(scene.projectId, projectId)).all()
         ).sort((a, b) => a.position - b.position);
+        await preflight(
+          projectId,
+          scenes.map((s) => s.id),
+          emit,
+        );
         await emit({ type: 'render-start', message: `Exporting ${scenes.length} scenes.` });
         const command = `remotion render project (${scenes.length} scenes) --codec=h264`;
         const renderOnce = () =>
@@ -415,12 +464,14 @@ export const createRunJob = (container: StudioContainer) => {
               projectAbsPath: projectRow.projectAbsPath,
               scenes: scenes.map((sceneRow) => toSceneInput(sceneRow, projectRow.projectAbsPath)),
               onProgress: emitProgress,
+              signal,
             }),
           );
         let output: string;
         try {
           output = await renderOnce();
         } catch (error) {
+          if (signal.aborted) throw error;
           await emit({
             type: 'render-repair',
             message: `The export failed; recompiling every timeline and retrying once. (${
@@ -470,6 +521,7 @@ export const createRunJob = (container: StudioContainer) => {
           timeline: container.timeline,
           saveItemState: (item) => saveItemStateUnscoped(db, item),
           createAgentRuntime: createAgentRuntimeFactory({ resolveCopilot, resolveProvider }),
+          checkpoints,
         })({
           jobId: row.id,
           itemId,
@@ -499,6 +551,7 @@ export const createRunJob = (container: StudioContainer) => {
           items: createTrackItemRepository(db),
           workspace: container.workspace,
           queue: container.queue,
+          checkpoints,
           createScene: container.commands.createScene,
           updateScene: container.commands.updateScene,
           createTrackItem: container.commands.createTrackItem,
@@ -523,7 +576,7 @@ export const createRunJob = (container: StudioContainer) => {
             return factory(userId);
           },
         });
-        const result = await autopilot.execute(actor, row.projectId, emit, signal);
+        const result = await autopilot.execute(actor, row.projectId, emit, signal, row.id);
         if (result.isErr()) throw result.error;
         return;
       }
@@ -539,6 +592,7 @@ export const createRunJob = (container: StudioContainer) => {
           timeline: container.timeline,
           workspace: container.workspace,
           saveItemState: (item) => saveItemStateUnscoped(db, item),
+          checkpoints,
         })({
           jobId: row.id,
           itemId,
@@ -636,7 +690,11 @@ export const createRunJob = (container: StudioContainer) => {
       });
     } catch (error) {
       clearInterval(cancelTimer);
-      if (isJobCancelledError(error) || signal.aborted) {
+      // Only a user cancel is final. A queue timeout also aborts the signal,
+      // but that job is unfinished work and must be retried.
+      const userCancelled = await isCancelled();
+      const timedOut = !userCancelled && dequeued.abortSignal.aborted;
+      if (userCancelled || (!timedOut && (isJobCancelledError(error) || signal.aborted))) {
         await container.events.setStatus(row.id, 'cancelled');
         await emit({ type: 'status', status: 'cancelled' });
         await emit({
@@ -655,7 +713,11 @@ export const createRunJob = (container: StudioContainer) => {
         );
         return;
       }
-      const message = error instanceof Error ? error.message : String(error);
+      const message = timedOut
+        ? `The job exceeded the ${env.JOB_TIMEOUT_SECS}s time limit.`
+        : error instanceof Error
+          ? error.message
+          : String(error);
       logger.error({ jobId: row.id, error: message, attempt }, 'job failed');
       await container.events.setStatus(row.id, 'failed', message);
       await emit({ type: 'status', status: 'failed', error: message, attempt });
@@ -674,6 +736,11 @@ export const createRunJob = (container: StudioContainer) => {
         row.payload,
         message,
       );
+      if (error instanceof NonRetryableJobError && !timedOut) {
+        // Spend the attempt budget so boot recovery does not replay it either.
+        await db.update(job).set({ attempts: maxJobAttempts() }).where(eq(job.id, row.id));
+        return;
+      }
       // Failed jobs continue — a short delay, then one more attempt. Jobs
       // that keep failing are quarantined as poison pills by the attempt cap
       // (see recovery.ts), so one bad job can never block the queue.

@@ -8,6 +8,7 @@ import {
   ITEM_BRIEF_REJECTION,
   STUDIO_FULL_GUIDE,
 } from '@/shared/studio-guide';
+import { registerStudioTools } from './studio-mcp-tools';
 
 /**
  * The studio's built-in MCP server: every app capability as MCP tools, so
@@ -58,7 +59,8 @@ export const createStudioMcpServer = (container: StudioContainer, actor: Actor):
     {
       instructions: [
         'Drive the AI Remotion Studio with exactly the tools below — there are no others; never invent endpoints, fields or workflows.',
-        'Scene generation runs as background jobs: queue them, then poll get_job until it succeeds or fails.',
+        'Start with studio_status. Generation and rendering are background jobs: queue them, then call wait_for_job.',
+        'Before rendering call check_render_readiness. Only generate, autopilot and retry tools spend model credit.',
         '',
         STUDIO_FULL_GUIDE,
       ].join('\n'),
@@ -305,6 +307,8 @@ export const createStudioMcpServer = (container: StudioContainer, actor: Actor):
       assets: await q.listAssets(actor, z.string().parse(args.projectId)),
     }),
   );
+
+  registerStudioTools(server, container, actor);
 
   return server;
 };

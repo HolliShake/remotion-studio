@@ -6,6 +6,7 @@ import type { TimelineService } from '@/modules/timeline/application/ports';
 import type { FileWorkspace } from '@/modules/projects/application/ports';
 import type { SceneContextLoader } from './ports';
 import type { GenerationJobContext } from './orchestrator';
+import { fingerprint, type CheckpointStore } from '@/server/jobs/checkpoints';
 
 export interface AudioJobDeps {
   contextLoader: SceneContextLoader;
@@ -17,6 +18,8 @@ export interface AudioJobDeps {
   timeline: TimelineService;
   workspace: FileWorkspace;
   saveItemState: (item: TrackItem['snapshot']) => Promise<void>;
+  /** Stops a resumed job from paying for the same speech twice. */
+  checkpoints?: CheckpointStore;
 }
 
 /**
@@ -38,32 +41,39 @@ export const runAudioGenerationJob =
     }
     await ctx.emit({ type: 'status', status: 'running', runtime: deps.audioGenerator.name });
 
-    const audio = await deps.audioGenerator.generate(
-      {
-        text: context.item.prompt ?? '',
-        sceneTitle: context.scene.title,
-        itemPrompt: context.item.prompt ?? '',
-      },
-      ctx.signal,
-    );
+    const text = fingerprint(context.item.prompt);
+    const saved = await deps.checkpoints?.load<{ text: string; assetId: string }>(ctx.jobId);
+    let assetId = saved?.text === text ? saved.assetId : null;
+    if (!assetId) {
+      const audio = await deps.audioGenerator.generate(
+        {
+          text: context.item.prompt ?? '',
+          sceneTitle: context.scene.title,
+          itemPrompt: context.item.prompt ?? '',
+        },
+        ctx.signal,
+      );
 
-    const assetId = crypto.randomUUID();
-    const relativePath = await deps.store.save(
-      context.projectAbsPath,
-      assetId,
-      audio.bytes,
-      extensionForMime(audio.mimeType),
-    );
-    await deps.assets.create({
-      id: assetId,
-      projectId: context.projectId,
-      kind: 'audio',
-      origin: 'generated',
-      relativePath,
-      mimeType: audio.mimeType,
-      durationMs: audio.durationMs,
-      waveform: await deps.waveform.compute(audio.bytes),
-    });
+      assetId = crypto.randomUUID();
+      const relativePath = await deps.store.save(
+        context.projectAbsPath,
+        assetId,
+        audio.bytes,
+        extensionForMime(audio.mimeType),
+      );
+      await deps.assets.create({
+        id: assetId,
+        projectId: context.projectId,
+        kind: 'audio',
+        origin: 'generated',
+        relativePath,
+        mimeType: audio.mimeType,
+        durationMs: audio.durationMs,
+        waveform: await deps.waveform.compute(audio.bytes),
+      });
+
+      await deps.checkpoints?.save(ctx.jobId, { text, assetId });
+    }
 
     const updated = TrackItem.from(context.item).attachAsset(assetId).markReady();
     await deps.saveItemState(updated.snapshot);
@@ -72,5 +82,6 @@ export const runAudioGenerationJob =
       context.projectAbsPath,
       `audio: item ${ctx.itemId} generated`,
     );
+    await deps.checkpoints?.clear(ctx.jobId);
     await ctx.emit({ type: 'status', status: 'succeeded', assetId });
   };

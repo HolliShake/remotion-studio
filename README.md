@@ -109,6 +109,38 @@ A user's own connection always takes precedence over the server's `AGENT_RUNTIME
 - **Poison pill + job recovery:** every job owns an attempt budget (`JOB_MAX_ATTEMPTS`, default 3). Failed jobs are retried automatically; jobs that keep failing — or keep crashing the worker — hit the cap and are quarantined as a _poison pill_ so one bad job can never block the queue. On boot, crashed `running` jobs are resumed (or quarantined at the cap), failed jobs within the budget are requeued, every pending job is guaranteed a queue entry (idempotency-keyed, safe to repeat), and items stuck in `generating` are released. `POST /api/jobs/recover` continues every failed job of the signed-in user's projects; the activity feed shows `Failed — retrying (attempt 2 of 3)` and `Poison pill · quarantined` milestones.
 - **Modern thin scrollbars:** slim, rounded, theme-tinted scrollbars everywhere (transparent track, floating thumb that brightens on hover and tints with the primary color while dragging).
 
+## Resume, cost saving and production rendering
+
+- **Resume:** interrupted jobs continue from a checkpoint (`<data>/checkpoints/<jobId>.json`). Finished clip code is re-validated instead of regenerated, the autopilot reuses its saved plan, and generated speech is not bought twice. Pending jobs with a lost queue entry are picked up within a minute. A time-limit hit is a retryable failure, not a cancellation.
+- **Credit/token use:** rejected credentials are not retried, failed jobs superseded by a newer one are not replayed, repair feedback is capped, Anthropic prompt caching is requested and token usage is shown in the activity feed (AI SDK runtimes).
+- **Production export:** H.264 (`yuv420p`, BT.709, CRF 18) with AAC 320k. The file is verified before it appears in `renders/`. Exports are refused while a generated clip is not `ready` (**behaviour change**; `RENDER_ALLOW_DRAFT=true` restores draft exports) and when scenes differ in size or fps.
+- **Settings:** `RENDER_CRF`, `RENDER_CONCURRENCY`, `RENDER_ALLOW_DRAFT`, `JOB_TIMEOUT_SECS` (default 7200), `REMOTION_BROWSER_EXECUTABLE` (see `.env.example`).
+
+## Connecting an AI client (MCP)
+
+Copy your token from **AI settings**, then keep both `pnpm dev` and `pnpm dev:worker` running (installed copy: `remotionstudio start`, port 3210).
+
+**Clients that support HTTP MCP:** URL `http://localhost:3000/api/mcp`, header `Authorization: Bearer mcp_…`.
+
+**Clients that launch a command** (for example Claude Desktop):
+
+```json
+{
+  "mcpServers": {
+    "remotion-studio": {
+      "command": "node",
+      "args": ["/absolute/path/to/project/bin/remotionstudio-mcp.mjs"],
+      "env": {
+        "REMOTIONSTUDIO_URL": "http://localhost:3000",
+        "REMOTIONSTUDIO_MCP_TOKEN": "mcp_…"
+      }
+    }
+  }
+}
+```
+
+Test the connection by running the script with `--check` and the same two variables. The AI should start with `studio_status`, use `wait_for_job` after queuing work and `check_render_readiness` before rendering. Delete tools require `confirm: true`; deleting a project is only possible in the web app.
+
 ## Project layout
 
 ```

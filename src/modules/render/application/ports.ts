@@ -27,11 +27,15 @@ export interface VideoRenderer {
     projectAbsPath: string;
     scene: PreviewSceneInput;
     onProgress: RenderProgress;
+    /** Aborting stops the encoder instead of finishing a cancelled export. */
+    signal?: AbortSignal;
   }): Promise<string>;
   /** Renders all scenes in `position` order as one video. */
   renderProject(input: {
     projectAbsPath: string;
     scenes: PreviewSceneInput[];
     onProgress: RenderProgress;
+    /** Aborting stops the encoder instead of finishing a cancelled export. */
+    signal?: AbortSignal;
   }): Promise<string>;
 }

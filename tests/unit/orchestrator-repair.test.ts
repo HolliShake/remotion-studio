@@ -122,6 +122,45 @@ const makeDeps = (overrides: {
   return { deps, savedStates, restoredItems, compiled, committed };
 };
 
+const memoryCheckpoints = () => {
+  const store = new Map<string, unknown>();
+  return {
+    load: async <T>(id: string) => (store.get(id) as T | undefined) ?? null,
+    save: async (id: string, data: unknown) => void store.set(id, data),
+    clear: async (id: string) => void store.delete(id),
+  };
+};
+
+describe('resuming an interrupted generation', () => {
+  it('validates the already written code without calling the model again', async () => {
+    let modelCalls = 0;
+    const runtime: AgentRuntime = {
+      name: 'stub',
+      run: () => {
+        modelCalls += 1;
+        return (async function* () {
+          yield { type: 'status', message: 'Writing.' };
+        })();
+      },
+    };
+    const { deps, savedStates } = makeDeps({ runtime, entryFileExists: async () => true });
+    deps.checkpoints = memoryCheckpoints();
+    deps.workspace.listSceneFiles = async () => ['items/item-1/index.tsx'];
+    deps.workspace.readSceneFile = async () => 'export default () => null;';
+    // First run dies after the model finished, while validating.
+    deps.typeChecker.checkScene = async () => {
+      throw new Error('worker killed');
+    };
+    await expect(runAgentGenerationJob(deps)(makeContext([]))).rejects.toThrow('worker killed');
+
+    deps.typeChecker.checkScene = async () => ({ ok: true, errors: [] });
+    await runAgentGenerationJob(deps)(makeContext([]));
+
+    expect(modelCalls).toBe(1);
+    expect(savedStates.at(-1)!.status).toBe('ready');
+  });
+});
+
 describe('the generation repair loop', () => {
   it('feeds "component was not created" back to the model, 3 attempts, then fails cleanly', async () => {
     const prompts: AgentTask[] = [];

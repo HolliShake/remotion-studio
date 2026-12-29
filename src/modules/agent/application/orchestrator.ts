@@ -18,6 +18,17 @@ import { TrackItem } from '@/modules/timeline/domain/track-item';
 import { JobCancelledError } from '@/server/jobs/cancelled';
 import { env } from '@/env';
 import { isAuthorizationFailure } from './runtime-errors';
+import { fingerprint, type CheckpointStore } from '@/server/jobs/checkpoints';
+import { NonRetryableJobError } from '@/server/jobs/non-retryable';
+
+/** Keeps runaway compiler/render output from inflating every later prompt. */
+const MAX_FEEDBACK_CHARS = 4000;
+
+interface AgentCheckpoint {
+  brief: string;
+  /** Hash of the item folder after a finished model run; null while running. */
+  files: string | null;
+}
 
 export type JobEmit = (data: { type: string } & Record<string, unknown>) => Promise<void>;
 
@@ -40,6 +51,8 @@ export interface OrchestratorDeps {
   saveItemState: (item: TrackItem['snapshot']) => Promise<void>;
   /** Creates the runtime for the project owner (their Copilot connection). */
   createAgentRuntime: (userId: string) => AgentRuntime | Promise<AgentRuntime>;
+  /** Enables resume without repeating model calls; optional. */
+  checkpoints?: CheckpointStore;
 }
 
 const assertNotCancelled = async (ctx: GenerationJobContext): Promise<void> => {
@@ -82,6 +95,10 @@ export const runAgentGenerationJob =
     }
 
     await assertNotCancelled(ctx);
+    // A retried job continues: show the clip as generating again.
+    if (context.item.status !== 'generating') {
+      await deps.saveItemState(TrackItem.from(context.item).markGenerating().snapshot);
+    }
     const runtime = await deps.createAgentRuntime(context.userId);
     await ctx.emit({ type: 'status', status: 'running', runtime: runtime.name });
 
@@ -170,48 +187,96 @@ export const runAgentGenerationJob =
     };
 
     let userPrompt = buildUserPrompt(context);
+
+    // Everything that changes what the model would write.
+    const brief = fingerprint([
+      context.item.prompt,
+      context.effects,
+      context.item.durationInFrames,
+      context.scene.width,
+      context.scene.height,
+      context.scene.fps,
+      context.mentionedAssets.map((a) => a.id),
+    ]);
+    const hashItemFiles = async (): Promise<string> => {
+      const { projectAbsPath, scene, item } = context;
+      const files = (await deps.workspace.listSceneFiles(projectAbsPath, scene.slug)).filter((f) =>
+        f.includes(`items/${item.id}/`),
+      );
+      const contents = await Promise.all(
+        files.map(async (f) => [
+          f,
+          await deps.workspace.readSceneFile(projectAbsPath, scene.slug, f).catch(() => null),
+        ]),
+      );
+      return fingerprint(contents);
+    };
+    const saved = await deps.checkpoints?.load<AgentCheckpoint>(ctx.jobId);
+    const sameBrief = saved?.brief === brief;
+    // Reuse finished code only when it is byte-for-byte what that run left.
+    let reuseSavedCode = sameBrief && !!saved.files && saved.files === (await hashItemFiles());
+    if (sameBrief && !reuseSavedCode) {
+      userPrompt = repairPrompt(
+        userPrompt,
+        `An earlier run of this job was interrupted. If src/items/${context.item.id}/ already has files, read them and fix or finish them instead of rewriting from scratch.`,
+      );
+    }
+    let authorizationRejected = false;
     let attempt = 0;
     let typecheckOk = false;
     let lastError = '';
 
     while (attempt < MAX_REPAIR_ATTEMPTS && !typecheckOk) {
-      attempt += 1;
       await assertNotCancelled(ctx);
-      await ctx.emit({ type: 'repair-attempt', attempt, max: MAX_REPAIR_ATTEMPTS });
-      await narrate(
-        attempt === 1
-          ? "Let me build this clip from the brief. I'll write the component, then typecheck it."
-          : `That attempt didn't hold up — going back in to fix it (try ${attempt} of ${MAX_REPAIR_ATTEMPTS}).`,
-      );
+      if (reuseSavedCode) {
+        // Resumed job: validate what is already written before spending tokens.
+        reuseSavedCode = false;
+        await narrate('Resuming: the clip code is already written, validating it first.');
+      } else {
+        attempt += 1;
+        await ctx.emit({ type: 'repair-attempt', attempt, max: MAX_REPAIR_ATTEMPTS });
+        await narrate(
+          attempt === 1
+            ? "Let me build this clip from the brief. I'll write the component, then typecheck it."
+            : `That attempt didn't hold up — going back in to fix it (try ${attempt} of ${MAX_REPAIR_ATTEMPTS}).`,
+        );
 
-      try {
-        for await (const event of runtime.run(
-          {
-            systemPrompt: AGENT_SYSTEM_PROMPT,
-            userPrompt,
-            prompt: context.item.prompt ?? '',
-            tools,
-            maxTurns: MAX_AGENT_TURNS,
-          },
-          ctx.signal,
-        )) {
-          await forwardEvent(event);
+        await deps.checkpoints?.save(ctx.jobId, { brief, files: null });
+        try {
+          for await (const event of runtime.run(
+            {
+              systemPrompt: AGENT_SYSTEM_PROMPT,
+              userPrompt,
+              prompt: context.item.prompt ?? '',
+              tools,
+              maxTurns: MAX_AGENT_TURNS,
+            },
+            ctx.signal,
+          )) {
+            await forwardEvent(event);
+          }
+        } catch (error) {
+          if (error instanceof JobCancelledError) throw error;
+          const authorizationFailure = isAuthorizationFailure(error);
+          lastError = authorizationFailure
+            ? runtime.name === 'copilot'
+              ? 'GitHub Copilot rejected the account token. Sign out and back in to refresh it, then retry generation.'
+              : 'The AI provider rejected its saved credential. Update the key in AI settings, then retry generation.'
+            : error instanceof Error
+              ? error.message
+              : String(error);
+          await ctx.emit({ type: 'agent-error', attempt, error: lastError });
+          if (ctx.signal.aborted) throw new JobCancelledError();
+          if (authorizationFailure) {
+            authorizationRejected = true;
+            break;
+          }
+          userPrompt = repairPrompt(userPrompt, `The model loop failed: ${lastError}`);
+          continue;
         }
-      } catch (error) {
-        if (error instanceof JobCancelledError) throw error;
-        const authorizationFailure = isAuthorizationFailure(error);
-        lastError = authorizationFailure
-          ? runtime.name === 'copilot'
-            ? 'GitHub Copilot rejected the account token. Sign out and back in to refresh it, then retry generation.'
-            : 'The AI provider rejected its saved credential. Update the key in AI settings, then retry generation.'
-          : error instanceof Error
-            ? error.message
-            : String(error);
-        await ctx.emit({ type: 'agent-error', attempt, error: lastError });
-        if (ctx.signal.aborted) throw new JobCancelledError();
-        if (authorizationFailure) break;
-        userPrompt = repairPrompt(userPrompt, `The model loop failed: ${lastError}`);
-        continue;
+        if (deps.checkpoints) {
+          await deps.checkpoints.save(ctx.jobId, { brief, files: await hashItemFiles() });
+        }
       }
 
       await assertNotCancelled(ctx);
@@ -257,18 +322,22 @@ export const runAgentGenerationJob =
         } else {
           // Render a still: a broken scene cannot become ready.
           try {
-            await command(
-              `remotion still scenes/${context.scene.slug} --frame=${Math.floor(
-                context.item.startFrame + context.item.durationInFrames / 2,
-              )}`,
-              () =>
+            // Sample the entrance, middle and exit: interpolation mistakes
+            // often only throw near the edges of a clip.
+            const { startFrame, durationInFrames } = context.item;
+            const frames = new Set(
+              [0.1, 0.5, 0.9].map((at) => startFrame + Math.floor(durationInFrames * at)),
+            );
+            for (const frame of frames) {
+              await command(`remotion still scenes/${context.scene.slug} --frame=${frame}`, () =>
                 deps.stillRenderer.renderStill({
                   projectAbsPath: context.projectAbsPath,
                   sceneSlug: context.scene.slug,
                   sceneId: context.scene.id,
-                  frame: Math.floor(context.item.startFrame + context.item.durationInFrames / 2),
+                  frame,
                 }),
-            );
+              );
+            }
             typecheckOk = true;
           } catch (error) {
             const writeFailure = storageWriteFailure(error);
@@ -317,9 +386,10 @@ export const runAgentGenerationJob =
         ),
       );
       await deps.saveItemState(TrackItem.from(context.item).markFailed().snapshot);
-      throw new Error(
-        `Generation failed after ${attempt} attempt${attempt === 1 ? '' : 's'}: ${lastError}`,
-      );
+      await deps.checkpoints?.clear(ctx.jobId);
+      const failure = `Generation failed after ${attempt} attempt${attempt === 1 ? '' : 's'}: ${lastError}`;
+      // A rejected credential cannot succeed on an automatic retry.
+      throw authorizationRejected ? new NonRetryableJobError(failure) : new Error(failure);
     }
 
     await command(`timeline compile scene=${context.scene.slug}`, () =>
@@ -348,8 +418,9 @@ export const runAgentGenerationJob =
       );
     }
     await deps.saveItemState(TrackItem.from(context.item).markReady().snapshot);
+    await deps.checkpoints?.clear(ctx.jobId);
     await ctx.emit({ type: 'status', status: 'succeeded' });
   };
 
 const repairPrompt = (previous: string, feedback: string): string =>
-  `${previous}\n\n---\nPrevious attempt review:\n${feedback}`;
+  `${previous}\n\n---\nPrevious attempt review:\n${feedback.slice(0, MAX_FEEDBACK_CHARS)}`;
