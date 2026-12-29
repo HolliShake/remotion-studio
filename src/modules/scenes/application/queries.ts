@@ -3,8 +3,6 @@ import type { Actor } from '@/shared/types';
 import type { SceneEntity } from '../domain/scene';
 import type { FileWorkspace, ProjectRepository } from '@/modules/projects/application/ports';
 import type { SceneRepository } from './ports';
-import type { TrackItemRepository } from '@/modules/timeline/application/ports';
-import type { ItemStatus } from '@/modules/timeline/domain/track-item';
 
 export type SceneDTO = {
   id: string;
@@ -67,32 +65,6 @@ export const getSceneFileContent =
     const content = await deps.workspace.readSceneFile(projectAbsPath, scene.slug, relativePath);
     if (content === undefined) throw new NotFoundError('file');
     return content;
-  };
-
-export type SceneFileContentState =
-  { status: 'available'; content: string } | { status: ItemStatus; content: null };
-
-export const getSceneFileContentState =
-  (deps: {
-    scenes: SceneRepository;
-    projects: ProjectRepository;
-    workspace: FileWorkspace;
-    items: TrackItemRepository;
-  }) =>
-  async (actor: Actor, sceneId: string, relativePath: string): Promise<SceneFileContentState> => {
-    const { scene, projectAbsPath } = await loadSceneContext(deps, actor, sceneId);
-    const content = await deps.workspace.readSceneFile(projectAbsPath, scene.slug, relativePath);
-    if (content !== undefined) return { status: 'available', content };
-
-    const itemPath = /^items\/([^/]+)\/index\.tsx$/.exec(relativePath);
-    if (itemPath?.[1]) {
-      const item = await deps.items.findByIdForUser(actor, itemPath[1]);
-      if (item?.sceneId === scene.id && item.item.source === 'prompt') {
-        return { status: item.item.status, content: null };
-      }
-    }
-
-    throw new NotFoundError('file');
   };
 
 const loadSceneContext = async (

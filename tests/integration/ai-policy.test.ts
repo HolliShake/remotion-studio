@@ -10,6 +10,7 @@ import { createTrackItemRepository } from '@/modules/timeline/infrastructure/tra
 import { getAiSettings } from '@/modules/ai-settings/application/queries';
 import { saveProviderConfig } from '@/modules/ai-settings/application/commands';
 import { encryptToken, decryptToken } from '@/modules/copilot/infrastructure/copilot-token-cipher';
+import { resolveCopilotRuntimeConnection } from '@/modules/copilot/application/resolve-runtime-connection';
 import { createAgentRuntimeFactory } from '@/modules/agent/infrastructure/runtime-factory';
 import { generateMcpToken } from '@/modules/ai-settings/infrastructure/ai-settings-repositories';
 import { parsePlan, runProjectAutopilot } from '@/modules/autopilot/application/autopilot';
@@ -108,6 +109,26 @@ describe('login-method policy', () => {
     expect(settings.github.login).toBe('octocat2');
     const stored = await container.copilot.connections.findByUser(actor.userId);
     expect(stored?.decryptToken()).toBe('gho_second_token');
+  });
+
+  it('uses the current GitHub token for generation when the saved Copilot copy is stale', async () => {
+    await database.db
+      .update(account)
+      .set({ accessToken: 'gho_current_token' })
+      .where(eq(account.id, 'acc-1'));
+    await container.copilot.connections.save({
+      userId: actor.userId,
+      login: 'octocat',
+      tokenEncrypted: encryptToken('gho_stale_token'),
+      modelId: null,
+    });
+
+    const connection = await resolveCopilotRuntimeConnection(actor.userId, {
+      connections: container.copilot.connections,
+      githubAccounts: container.aiSettings.githubAccounts,
+    });
+
+    expect(connection?.token).toBe('gho_current_token');
   });
 
   it('refuses a custom provider for GitHub users (Copilot is their runtime)', async () => {

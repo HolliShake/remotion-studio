@@ -21,7 +21,6 @@ import {
   getScene,
   listSceneFiles,
   getSceneFileContent,
-  getSceneFileContentState,
 } from '@/modules/scenes/application/queries';
 import { createTrackRepository } from '@/modules/timeline/infrastructure/track-repository';
 import { createTrackItemRepository } from '@/modules/timeline/infrastructure/track-item-repository';
@@ -118,7 +117,6 @@ export interface StudioContainer {
     getScene: ReturnType<typeof getScene>;
     listSceneFiles: ReturnType<typeof listSceneFiles>;
     getSceneFileContent: ReturnType<typeof getSceneFileContent>;
-    getSceneFileContentState: ReturnType<typeof getSceneFileContentState>;
     getSceneTimeline: ReturnType<typeof getSceneTimeline>;
     getTrackItem: ReturnType<typeof getTrackItem>;
     listAssets: ReturnType<typeof listAssets>;
@@ -165,6 +163,8 @@ export const createContainer = (db: Db): StudioContainer => {
   const jobs = createJobLookup(db);
   const copilotConnections = createCopilotConnectionStore(db);
   const copilotInspector = createCopilotTokenInspector();
+  /** The simulated Copilot subscription is active when the runtime kind says so. */
+  const copilotSimulation = { enabled: env.AGENT_RUNTIME === 'copilot-sim' };
   const tokenCipher = { encrypt: encryptToken, decrypt: decryptToken };
   const githubAccounts = createGithubAccountStore(db);
   const providerConfigs = createProviderConfigStore(db, tokenCipher);
@@ -210,7 +210,11 @@ export const createContainer = (db: Db): StudioContainer => {
       queueRender: queueRender({ scenes, queue }),
       cancelJob: cancelJob({ queue, jobs }),
       recoverFailedJobs: recoverFailedJobs({ db, events }),
-      selectCopilotModel: selectCopilotModel({ connections: copilotConnections }),
+      selectCopilotModel: selectCopilotModel({
+        connections: copilotConnections,
+        cipher: tokenCipher,
+        simulation: copilotSimulation,
+      }),
       queueProjectAutopilot: queueProjectAutopilot({ projects, queue }),
       saveProviderConfig: saveProviderConfig({
         githubAccounts,
@@ -231,7 +235,6 @@ export const createContainer = (db: Db): StudioContainer => {
       getScene: getScene({ scenes }),
       listSceneFiles: listSceneFiles({ scenes, projects, workspace }),
       getSceneFileContent: getSceneFileContent({ scenes, projects, workspace }),
-      getSceneFileContentState: getSceneFileContentState({ scenes, projects, workspace, items }),
       getSceneTimeline: getSceneTimeline({ tracks, items, scenes }),
       getTrackItem: getTrackItem({ tracks, items, scenes }),
       listAssets: listAssets({ assets, projects }),
@@ -255,6 +258,7 @@ export const createContainer = (db: Db): StudioContainer => {
       getCopilotModels: getCopilotModels({
         connections: copilotConnections,
         inspector: copilotInspector,
+        simulation: copilotSimulation,
       }),
     },
     copilot: {
@@ -275,11 +279,7 @@ let singleton: StudioContainer | undefined;
 export const getContainer = (): StudioContainer => {
   const globalStore = globalThis as { __studioContainer?: StudioContainer };
   if (!singleton) {
-    const cached = globalStore.__studioContainer;
-    singleton =
-      cached && typeof cached.queries.getSceneFileContentState === 'function'
-        ? cached
-        : createContainer(getDatabase().db);
+    singleton = globalStore.__studioContainer ?? createContainer(getDatabase().db);
     globalStore.__studioContainer = singleton;
   }
   return singleton;

@@ -7,6 +7,8 @@ import { env } from '@/env';
 import { logger } from '@/server/logger';
 import { resolveExistingInside, resolveInside } from '@/server/path-guard';
 import type { FileWorkspace, ScaffoldedProject, ScaffoldedScene } from '../application/ports';
+import type { ProjectSceneView } from '../application/ports';
+import { projectIndexTs, projectRootTsx } from '@/modules/timeline/domain/root-templates';
 import type { SceneEntity } from '@/modules/scenes/domain/scene';
 
 /** Must stay in sync with package.json (Remotion requires one exact version everywhere). */
@@ -14,6 +16,14 @@ const PINNED = {
   react: '19.3.1',
   remotion: '4.0.551',
   '@remotion/player': '4.0.551',
+  '@remotion/transitions': '4.0.551',
+  '@remotion/motion-blur': '4.0.551',
+  '@remotion/noise': '4.0.551',
+  '@remotion/paths': '4.0.551',
+  '@remotion/shapes': '4.0.551',
+  '@remotion/three': '4.0.551',
+  '@react-three/fiber': '^9.8.2',
+  three: '^0.188.0',
 } as const;
 
 const READABLE_EXTENSIONS = ['.ts', '.tsx', '.json'];
@@ -60,6 +70,8 @@ export const createFileWorkspace = (): FileWorkspace => {
       const projectAbsPath = projectRoot(userId, projectId);
       await fs.mkdir(path.join(projectAbsPath, 'assets'), { recursive: true });
       await fs.mkdir(path.join(projectAbsPath, 'scenes'), { recursive: true });
+      // The workspace is itself one Remotion (+ three.js) project: the
+      // dependencies cover everything generated item code may import.
       await fs.writeFile(
         path.join(projectAbsPath, 'package.json'),
         `${JSON.stringify(
@@ -71,19 +83,47 @@ export const createFileWorkspace = (): FileWorkspace => {
               'react-dom': PINNED.react,
               remotion: PINNED.remotion,
               '@remotion/player': PINNED['@remotion/player'],
+              '@remotion/transitions': PINNED['@remotion/transitions'],
+              '@remotion/motion-blur': PINNED['@remotion/motion-blur'],
+              '@remotion/noise': PINNED['@remotion/noise'],
+              '@remotion/paths': PINNED['@remotion/paths'],
+              '@remotion/shapes': PINNED['@remotion/shapes'],
+              '@remotion/three': PINNED['@remotion/three'],
+              '@react-three/fiber': PINNED['@react-three/fiber'],
+              three: PINNED.three,
             },
           },
           null,
           2,
         )}\n`,
       );
+      // CLI use from the project root: assets sit next to the entry, so the
+      // project root doubles as the public dir for staticFile('assets/…').
+      await fs.writeFile(
+        path.join(projectAbsPath, 'remotion.config.ts'),
+        [
+          "import { Config } from '@remotion/cli/config';",
+          '',
+          "Config.setVideoImageFormat('jpeg');",
+          'Config.setOverwriteOutput(true);',
+          "Config.setPublicDir('./');",
+          '',
+        ].join('\n'),
+      );
+      // The project-level Remotion entry holds every scene as a composition view.
+      await fs.mkdir(path.join(projectAbsPath, 'src'), { recursive: true });
+      await fs.writeFile(
+        path.join(projectAbsPath, 'src', 'Root.tsx'),
+        projectRootTsx([], '../scenes/'),
+      );
+      await fs.writeFile(path.join(projectAbsPath, 'src', 'index.ts'), projectIndexTs());
       await fs.writeFile(
         path.join(projectAbsPath, 'pnpm-workspace.yaml'),
         "packages:\n  - 'scenes/*'\n",
       );
       await fs.writeFile(
         path.join(projectAbsPath, '.gitignore'),
-        'node_modules\nrenders/\n.preview/\n',
+        'node_modules\nrenders/\n.preview/\n.stills/\n',
       );
       await fs.writeFile(path.join(projectAbsPath, 'assets', '.gitkeep'), '');
 
@@ -109,6 +149,25 @@ export const createFileWorkspace = (): FileWorkspace => {
         throw new ForbiddenError('The project folder does not match its owner.');
       }
       await fs.rm(projectRoot(userId, projectId), { recursive: true, force: true });
+    },
+
+    async writeProjectRoot(projectAbsPath, scenes): Promise<void> {
+      // Register only scenes whose timeline sources exist on disk, so a
+      // half-restored workspace still produces a loadable Root.
+      const existing: ProjectSceneView[] = [];
+      for (const scene of scenes) {
+        const timeline = path.join(sceneSrc(projectAbsPath, scene.slug), 'timeline.generated.tsx');
+        if (await fs.stat(timeline).catch(() => undefined)) existing.push(scene);
+      }
+      const rootReal = await fs.realpath(projectAbsPath);
+      const rootFile = path.join(projectAbsPath, 'src', 'Root.tsx');
+      ensureWithin(rootReal, rootFile);
+      await fs.mkdir(path.join(projectAbsPath, 'src'), { recursive: true });
+      await fs.writeFile(rootFile, projectRootTsx(existing, '../scenes/'), 'utf8');
+      const indexFile = path.join(projectAbsPath, 'src', 'index.ts');
+      if (!(await fs.stat(indexFile).catch(() => undefined))) {
+        await fs.writeFile(indexFile, projectIndexTs(), 'utf8');
+      }
     },
 
     async scaffoldScene(projectAbsPath, scene): Promise<ScaffoldedScene> {

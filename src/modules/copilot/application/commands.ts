@@ -1,5 +1,10 @@
 import { BadRequestError } from '@/shared/errors';
 import type { Actor } from '@/shared/types';
+import {
+  SIMULATED_COPILOT_LOGIN,
+  SIMULATED_COPILOT_TOKEN,
+  isSimulatedCopilotConnection,
+} from '../domain/simulation';
 import type { CopilotConnectionStore, CopilotTokenCipher, CopilotTokenInspector } from './ports';
 
 export interface ConnectCopilotCommand {
@@ -52,9 +57,32 @@ export const disconnectCopilot =
   };
 
 export const selectCopilotModel =
-  (deps: { connections: CopilotConnectionStore }) =>
+  (deps: {
+    connections: CopilotConnectionStore;
+    cipher: CopilotTokenCipher;
+    /** Whether the server runs the simulated Copilot subscription. */
+    simulation: { enabled: boolean };
+  }) =>
   async (actor: Actor, modelId: string | null): Promise<void> => {
     const row = await deps.connections.findByUser(actor.userId);
-    if (!row) throw new BadRequestError('Connect GitHub Copilot before choosing a model.');
+    if (!row) {
+      // With the simulated subscription, choosing a model IS connecting: a
+      // simulated connection row is created that the runtime picks up.
+      if (!deps.simulation.enabled) {
+        throw new BadRequestError('Connect GitHub Copilot before choosing a model.');
+      }
+      await deps.connections.save({
+        userId: actor.userId,
+        login: SIMULATED_COPILOT_LOGIN,
+        tokenEncrypted: deps.cipher.encrypt(SIMULATED_COPILOT_TOKEN),
+        modelId: modelId && modelId.trim() ? modelId : null,
+      });
+      return;
+    }
+    if (isSimulatedCopilotConnection(row.login) && !deps.simulation.enabled) {
+      throw new BadRequestError(
+        'The simulated Copilot subscription is not enabled on this server. Disconnect it first.',
+      );
+    }
     await deps.connections.setModel(actor.userId, modelId && modelId.trim() ? modelId : null);
   };

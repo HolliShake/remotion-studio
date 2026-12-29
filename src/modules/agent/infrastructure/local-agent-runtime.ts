@@ -40,13 +40,9 @@ const defaultPlan = (prompt: string) => {
         description: 'Planned by the local default runtime.',
         durationInFrames: 300,
         items: [
+          // No audio item: without a TTS endpoint an audio job always
+          // fails, and a default plan must not queue a failing job.
           { trackType: 'video', prompt: text, startFrame: 0, durationInFrames: 300 },
-          {
-            trackType: 'audio',
-            prompt: `Voice-over and music for: ${text}`,
-            startFrame: 0,
-            durationInFrames: 300,
-          },
         ],
       },
     ],

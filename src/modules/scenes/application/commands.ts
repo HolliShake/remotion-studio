@@ -148,5 +148,18 @@ export const deleteScene =
     }
     await deps.scenes.delete(actor, cmd.sceneId);
     await deps.workspace.deleteScene(project.projectAbsPath, scene);
+    // The deleted scene must leave the project Root (its view is gone).
+    const remaining = await deps.scenes.listByProjectForUser(actor, scene.projectId);
+    await deps.workspace.writeProjectRoot(
+      project.projectAbsPath,
+      remaining.map((row) => ({
+        id: row.id,
+        slug: row.slug,
+        durationInFrames: row.durationInFrames,
+        fps: row.fps,
+        width: row.width,
+        height: row.height,
+      })),
+    );
     return ok();
   };

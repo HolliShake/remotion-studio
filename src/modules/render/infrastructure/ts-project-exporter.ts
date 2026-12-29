@@ -3,6 +3,7 @@ import fsSync from 'node:fs';
 import path from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
 import { BadRequestError } from '@/shared/errors';
+import { projectIndexTs, projectRootTsx } from '@/modules/timeline/domain/root-templates';
 
 /**
  * Standalone TypeScript project export: zips a self-contained Remotion
@@ -134,38 +135,23 @@ const collectDir = async (absDir: string, prefix: string): Promise<ZipEntry[]> =
 
 const compositionId = (scene: ExportSceneInput): string => scene.slug || scene.sceneId;
 
+/** The exported Root — the same view-per-scene Root the live workspace has. */
 const rootTsx = (scenes: ExportSceneInput[]): string => {
-  const imports = scenes
-    .map(
-      (scene, index) =>
-        `import { Timeline as Scene${index} } from './scenes/${scene.slug}/src/timeline.generated';`,
-    )
-    .join('\n');
-  const compositions = scenes
-    .map(
-      (scene, index) =>
-        `  <Composition\n    id='${compositionId(scene)}'\n    component={Scene${index}}\n    durationInFrames={${scene.durationInFrames}}\n    fps={${scene.fps}}\n    width={${scene.width}}\n    height={${scene.height}}\n  />`,
-    )
-    .join('\n');
   const first = scenes[0]!;
   const totalDuration = scenes.reduce((sum, scene) => sum + scene.durationInFrames, 0);
-  return [
-    '// AUTO-GENERATED project export. One composition per scene, plus the',
-    '// combined project-export timeline that plays them in order.',
-    "import React from 'react';",
-    "import { AbsoluteFill, Composition, registerRoot } from 'remotion';",
-    "import { ExportTimeline } from './ProjectExport';",
-    imports,
-    '',
-    'const RemotionRoot: React.FC = () => (',
-    '  <AbsoluteFill>',
-    compositions,
-    `  <Composition id='project-export' component={ExportTimeline} durationInFrames={${totalDuration}} fps={${first.fps}} width={${first.width}} height={${first.height}} />`,
-    '  </AbsoluteFill>',
-    ');',
-    'registerRoot(RemotionRoot);',
-    '',
-  ].join('\n');
+  return projectRootTsx(
+    scenes.map((scene) => ({ ...scene, id: compositionId(scene) })),
+    './scenes/',
+    {
+      importName: 'ExportTimeline',
+      importPath: './ProjectExport',
+      id: 'project-export',
+      durationInFrames: totalDuration,
+      fps: first.fps,
+      width: first.width,
+      height: first.height,
+    },
+  );
 };
 
 const remotionVersion = (): string => {
@@ -329,15 +315,7 @@ export const buildTypeScriptProjectZip = async (input: {
 
   entries.push({
     name: `${rootDir}/src/index.ts`,
-    data: Buffer.from(
-      [
-        "import { registerRoot } from 'remotion';",
-        "import { RemotionRoot } from './Root';",
-        'registerRoot(RemotionRoot);',
-        '',
-      ].join('\n'),
-      'utf8',
-    ),
+    data: Buffer.from(projectIndexTs(), 'utf8'),
   });
   entries.push({ name: `${rootDir}/src/Root.tsx`, data: Buffer.from(rootTsx(scenes), 'utf8') });
   entries.push({

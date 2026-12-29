@@ -20,6 +20,8 @@ import { createPreviewBuilder } from '@/modules/render/infrastructure/preview-bu
 import { TrackItem } from '@/modules/timeline/domain/track-item';
 import { saveItemStateUnscoped } from '@/modules/timeline/infrastructure/track-item-repository';
 import { createCopilotConnectionStore } from '@/modules/copilot/infrastructure/copilot-connection-store';
+import { SIMULATED_COPILOT_TOKEN } from '@/modules/copilot/domain/simulation';
+import { resolveCopilotRuntimeConnection } from '@/modules/copilot/application/resolve-runtime-connection';
 import { runProjectAutopilot } from '@/modules/autopilot/application/autopilot';
 import { releaseItemsOfFailedJob } from '@/server/jobs/failsafe';
 import { maxJobAttempts } from '@/server/jobs/attempts';
@@ -95,22 +97,28 @@ const resolveAutoProviderModel = async (provider: string, apiKey: string): Promi
   }
 };
 
-const resolveGithubCopilot = async (
+/**
+ * One resolver for every runtime-picking site: a simulated Copilot
+ * connection (the offline subscription) works for any user; a real Copilot
+ * connection only for GitHub-login users, per the login-method policy.
+ */
+const resolveUserCopilot = async (
   db: Db,
   userId: string,
 ): Promise<{ token: string; model: string | null } | null> => {
-  const [githubAccount, connection] = await Promise.all([
-    createGithubAccountStore(db).findByUser(userId),
-    createCopilotConnectionStore(db).findByUser(userId),
-  ]);
-  if (!githubAccount) return null;
-  const token = githubAccount.accessToken;
-  if (!token) {
-    throw new Error('Your GitHub sign-in has no access token. Sign out and sign in again.');
+  const connection = await resolveCopilotRuntimeConnection(userId, {
+    connections: createCopilotConnectionStore(db),
+    githubAccounts: createGithubAccountStore(db),
+  });
+  if (!connection) return null;
+  if (connection.token === SIMULATED_COPILOT_TOKEN) {
+    return { token: connection.token, model: connection.modelId };
   }
-  const modelId = connection?.modelId ?? null;
-  const model = isAutoCheapestModel(modelId) ? await resolveAutoCopilotModel(token) : modelId;
-  return { token, model };
+  // 'auto (cheapest)' resolves to the subscription's cheapest model.
+  const model = isAutoCheapestModel(connection.modelId)
+    ? await resolveAutoCopilotModel(connection.token)
+    : connection.modelId;
+  return { token: connection.token, model };
 };
 
 const loadJobRow = (db: Db, jobId: string): Promise<Job | undefined> =>
@@ -438,11 +446,13 @@ export const createRunJob = (container: StudioContainer) => {
       case 'agent': {
         const itemId = z.string().parse(payload.itemId);
         // Login-method policy: Copilot only for GitHub-login users (their
-        // OAuth token synced at sign-in); custom provider keys for the rest.
+        // current GitHub OAuth token) — or the simulated subscription
+        // any user opted into; custom provider keys for the rest.
         const providerStore = createProviderConfigStore(db, {
           encrypt: encryptToken,
           decrypt: decryptToken,
         });
+        const resolveCopilot = (userId: string) => resolveUserCopilot(db, userId);
         const resolveProvider = async (userId: string) => {
           const row = await providerStore.findByUser(userId);
           if (!row) return null;
@@ -459,10 +469,7 @@ export const createRunJob = (container: StudioContainer) => {
           stillRenderer: createStillRenderer(),
           timeline: container.timeline,
           saveItemState: (item) => saveItemStateUnscoped(db, item),
-          createAgentRuntime: createAgentRuntimeFactory({
-            resolveCopilot: (userId) => resolveGithubCopilot(db, userId),
-            resolveProvider,
-          }),
+          createAgentRuntime: createAgentRuntimeFactory({ resolveCopilot, resolveProvider }),
         })({
           jobId: row.id,
           itemId,
@@ -502,7 +509,7 @@ export const createRunJob = (container: StudioContainer) => {
               decrypt: decryptToken,
             });
             const factory = createAgentRuntimeFactory({
-              resolveCopilot: (id) => resolveGithubCopilot(db, id),
+              resolveCopilot: () => resolveUserCopilot(db, userId),
               resolveProvider: async () => {
                 const row = await providerStore.findByUser(userId);
                 if (!row) return null;

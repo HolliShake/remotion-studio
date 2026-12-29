@@ -35,6 +35,16 @@ export interface ScaffoldedScene {
   slug: string;
 }
 
+/** One scene registered as a composition (view) in the project Root. */
+export interface ProjectSceneView {
+  id: string;
+  slug: string;
+  durationInFrames: number;
+  fps: number;
+  width: number;
+  height: number;
+}
+
 /**
  * Owns every interaction with the project folder on disk: scaffolding,
  * scene folders, git snapshots and deleting files. All implementations must
@@ -46,6 +56,12 @@ export interface FileWorkspace {
   deleteProject(userId: string, projectId: string, projectAbsPath: string): Promise<void>;
   scaffoldScene(projectAbsPath: string, scene: SceneEntity): Promise<ScaffoldedScene>;
   deleteScene(projectAbsPath: string, scene: SceneEntity): Promise<void>;
+  /**
+   * Rewrites the project-level `src/Root.tsx` — the Remotion root that
+   * holds every scene of the project as a composition (view). Only scenes
+   * whose timeline sources exist on disk are registered.
+   */
+  writeProjectRoot(projectAbsPath: string, scenes: readonly ProjectSceneView[]): Promise<void>;
   /** Reads the project's agent memory (memory.md at the project root). */
   readMemoryFile(projectAbsPath: string): Promise<string | null>;
   /** Writes the project's agent memory. */

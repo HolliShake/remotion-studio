@@ -105,7 +105,9 @@ describe('TypeScript project export', () => {
     expect(root).toContain("id='intro'");
     expect(root).toContain('fps={60}');
     expect(root).toContain("id='project-export'");
-    expect(root).toContain('registerRoot');
+
+    const entry = extractEntry(result.buffer, 'remotion-project/src/index.ts');
+    expect(entry).toContain('registerRoot');
 
     const pkg = JSON.parse(extractEntry(result.buffer, 'remotion-project/package.json'));
     expect(pkg.dependencies.remotion).toMatch(/^[0-9]/);

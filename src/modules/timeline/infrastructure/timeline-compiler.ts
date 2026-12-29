@@ -380,6 +380,23 @@ export const createTimelineService = (deps: {
       timeline,
     );
     await workspace.writeGeneratedSceneFile(projectAbsPath, parentScene.slug, 'Root.tsx', root);
+
+    // The project Root is one Remotion entry that holds every scene as a
+    // composition view; re-register all of the project's scenes now that
+    // this scene's timeline is on disk.
+    const projectScenes = await db
+      .select({
+        id: scene.id,
+        slug: scene.slug,
+        durationInFrames: scene.durationInFrames,
+        fps: scene.fps,
+        width: scene.width,
+        height: scene.height,
+      })
+      .from(scene)
+      .where(eq(scene.projectId, loaded.projectId))
+      .orderBy(asc(scene.position));
+    await workspace.writeProjectRoot(projectAbsPath, projectScenes);
     return ok();
   };
 

@@ -17,6 +17,7 @@ import type { TimelineService } from '@/modules/timeline/application/ports';
 import { TrackItem } from '@/modules/timeline/domain/track-item';
 import { JobCancelledError } from '@/server/jobs/cancelled';
 import { env } from '@/env';
+import { isAuthorizationFailure } from './runtime-errors';
 
 export type JobEmit = (data: { type: string } & Record<string, unknown>) => Promise<void>;
 
@@ -198,9 +199,17 @@ export const runAgentGenerationJob =
         }
       } catch (error) {
         if (error instanceof JobCancelledError) throw error;
-        lastError = error instanceof Error ? error.message : String(error);
+        const authorizationFailure = isAuthorizationFailure(error);
+        lastError = authorizationFailure
+          ? runtime.name === 'copilot'
+            ? 'GitHub Copilot rejected the account token. Sign out and back in to refresh it, then retry generation.'
+            : 'The AI provider rejected its saved credential. Update the key in AI settings, then retry generation.'
+          : error instanceof Error
+            ? error.message
+            : String(error);
         await ctx.emit({ type: 'agent-error', attempt, error: lastError });
         if (ctx.signal.aborted) throw new JobCancelledError();
+        if (authorizationFailure) break;
         userPrompt = repairPrompt(userPrompt, `The model loop failed: ${lastError}`);
         continue;
       }
@@ -308,7 +317,9 @@ export const runAgentGenerationJob =
         ),
       );
       await deps.saveItemState(TrackItem.from(context.item).markFailed().snapshot);
-      throw new Error(`Generation failed after ${MAX_REPAIR_ATTEMPTS} attempts: ${lastError}`);
+      throw new Error(
+        `Generation failed after ${attempt} attempt${attempt === 1 ? '' : 's'}: ${lastError}`,
+      );
     }
 
     await command(`timeline compile scene=${context.scene.slug}`, () =>
