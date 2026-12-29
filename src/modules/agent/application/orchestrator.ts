@@ -3,15 +3,15 @@ import {
   MAX_AGENT_TURNS,
   MAX_REPAIR_ATTEMPTS,
   ITEM_ENTRY_FILE,
-} from '../domain/agent';
+} from '@/modules/agent/domain/agent';
 import type {
   AgentRuntime,
   SceneContextLoader,
   StillRenderer,
   TypeChecker,
   AgentStreamEvent,
-} from './ports';
-import { buildAgentTools, buildUserPrompt } from './tools';
+} from '@/modules/agent/application/ports';
+import { buildAgentTools, buildUserPrompt } from '@/modules/agent/application/tools';
 import type { FileWorkspace } from '@/modules/projects/application/ports';
 import type { TimelineService } from '@/modules/timeline/application/ports';
 import { TrackItem } from '@/modules/timeline/domain/track-item';

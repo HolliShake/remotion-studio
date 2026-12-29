@@ -1,6 +1,9 @@
 import type { GithubAccountStore } from '@/modules/ai-settings/application/ports';
-import type { CopilotConnectionStore } from './ports';
-import { SIMULATED_COPILOT_TOKEN, isSimulatedCopilotConnection } from '../domain/simulation';
+import type { CopilotConnectionStore } from '@/modules/copilot/application/ports';
+import {
+  SIMULATED_COPILOT_TOKEN,
+  isSimulatedCopilotConnection,
+} from '@/modules/copilot/domain/simulation';
 
 export const resolveCopilotRuntimeConnection = async (
   userId: string,
