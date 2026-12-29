@@ -49,7 +49,7 @@ npm run install
 
 On macOS/Linux, run `sudo npm run install` for a shared install under `/opt/remotionstudio` with the command in `/usr/local/bin`; the app files and service are owned and run by the invoking user, not root. Without `sudo`, it installs for the current user under `~/.local/share/remotionstudio` and adds a launcher under `~/.local/bin`. On Windows, `npm run install` installs for the current user under `%LOCALAPPDATA%\Programs\RemotionStudio`, adds a command shim, and updates the user's PATH; open a new terminal afterward.
 
-The installer creates a private `.env.production` with a generated auth secret, installs dependencies, downloads Remotion's headless Chrome browser, and builds the app. It defaults to `http://localhost:3210` for the studio and port `3211` for the preview server; these are separate from development port `3000`. Add optional AI or GitHub OAuth credentials to the installed `.env.production` without changing the configured URLs.
+On a first install, the installer copies `.env.production` from the source checkout when present; otherwise it creates a private config with a generated auth secret. It then installs dependencies, downloads Remotion's headless Chrome browser, and builds the app. Existing installed configuration is preserved on reinstall. The installer defaults to `http://localhost:3210` for the studio and port `3211` for the preview server; these are separate from development port `3000`.
 
 The package's `install` lifecycle hook detects ordinary `npm install` and `npm ci` and skips the system setup; only the explicit `npm run install` command installs the app.
 

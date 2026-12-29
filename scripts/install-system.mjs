@@ -213,27 +213,32 @@ mkdirSync(binDir, { recursive: true });
 cpSync(sourceDir, installDir, { recursive: true, force: true, filter: shouldCopy });
 
 const configFile = path.join(installDir, '.env.production');
+const sourceConfigFile = path.join(sourceDir, '.env.production');
 if (!existsSync(configFile)) {
-  const secret = (await import('node:crypto')).randomBytes(48).toString('base64url');
-  const dataDir = path.join(installDir, 'data');
-  writeFileSync(
-    configFile,
-    [
-      '# Remotion Studio system installation. Keep this file private.',
-      'NODE_ENV=production',
-      'PORT=3210',
-      `DATABASE_PATH=${path.join(dataDir, 'studio.db')}`,
-      `WORKSPACE_ROOT=${path.join(dataDir, 'workspace')}`,
-      `BETTER_AUTH_SECRET=${secret}`,
-      'BETTER_AUTH_URL=http://localhost:3210',
-      'ALLOW_SIGNUP=true',
-      'PREVIEW_PORT=3211',
-      'PREVIEW_ORIGIN=http://localhost:3211',
-      'LOG_LEVEL=info',
-      '',
-    ].join('\n'),
-    { mode: 0o600 },
-  );
+  if (existsSync(sourceConfigFile)) {
+    cpSync(sourceConfigFile, configFile);
+  } else {
+    const secret = (await import('node:crypto')).randomBytes(48).toString('base64url');
+    const dataDir = path.join(installDir, 'data');
+    writeFileSync(
+      configFile,
+      [
+        '# Remotion Studio system installation. Keep this file private.',
+        'NODE_ENV=production',
+        'PORT=3210',
+        `DATABASE_PATH=${path.join(dataDir, 'studio.db')}`,
+        `WORKSPACE_ROOT=${path.join(dataDir, 'workspace')}`,
+        `BETTER_AUTH_SECRET=${secret}`,
+        'BETTER_AUTH_URL=http://localhost:3210',
+        'ALLOW_SIGNUP=true',
+        'PREVIEW_PORT=3211',
+        'PREVIEW_ORIGIN=http://localhost:3211',
+        'LOG_LEVEL=info',
+        '',
+      ].join('\n'),
+      { mode: 0o600 },
+    );
+  }
 }
 
 let config = readFileSync(configFile, 'utf8');

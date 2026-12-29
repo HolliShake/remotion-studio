@@ -13,6 +13,8 @@ dist/
 # environment
 .env
 .env.local
+.env.production
+.env.staging
 
 # runtime data: sqlite database, user projects, renders
 data/
