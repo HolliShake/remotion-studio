@@ -37,7 +37,11 @@ import {
   updateTrackItemSettings,
   deleteTrackItem,
 } from '@/modules/timeline/application/commands';
-import { getSceneTimeline, getTrackItem } from '@/modules/timeline/application/queries';
+import {
+  getSceneTimeline,
+  getTrackItem,
+  getItemContext,
+} from '@/modules/timeline/application/queries';
 import { createAssetRepository } from '@/modules/assets/infrastructure/asset-repository';
 import {
   createAssetStore,
@@ -119,6 +123,7 @@ export interface StudioContainer {
     getSceneFileContent: ReturnType<typeof getSceneFileContent>;
     getSceneTimeline: ReturnType<typeof getSceneTimeline>;
     getTrackItem: ReturnType<typeof getTrackItem>;
+    getItemContext: ReturnType<typeof getItemContext>;
     listAssets: ReturnType<typeof listAssets>;
     getAssetContent: ReturnType<typeof getAssetContent>;
     getJob: ReturnType<typeof getJob>;
@@ -237,6 +242,7 @@ export const createContainer = (db: Db): StudioContainer => {
       getSceneFileContent: getSceneFileContent({ scenes, projects, workspace }),
       getSceneTimeline: getSceneTimeline({ tracks, items, scenes }),
       getTrackItem: getTrackItem({ tracks, items, scenes }),
+      getItemContext: getItemContext({ items }),
       listAssets: listAssets({ assets, projects }),
       getAssetContent: getAssetContent({ assets, projects, store: assetStore }),
       getJob: getJob({ jobs }),

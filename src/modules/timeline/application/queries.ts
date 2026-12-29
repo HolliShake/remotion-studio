@@ -2,7 +2,7 @@ import { NotFoundError } from '@/shared/errors';
 import type { Actor } from '@/shared/types';
 import type { TrackItemState, ItemStatus, ItemSource } from '../domain/track-item';
 import type { TrackState } from '../domain/track';
-import type { TrackItemRepository, TrackRepository } from './ports';
+import type { TrackItemRepository, TrackRepository, TrackItemWithContext } from './ports';
 import type { SceneRepository } from '@/modules/scenes/application/ports';
 import type { AssetEntity } from '@/modules/assets/domain/asset';
 
@@ -169,3 +169,15 @@ const toTrackItemDTO = (
 
 const fileNameOf = (asset: AssetEntity): string =>
   asset.relativePath.split('/').pop() ?? asset.relativePath;
+
+/**
+ * The item with the workspace coordinates code authors need (scene slug,
+ * project folder, track type) — ownership-scoped like every other query.
+ */
+export const getItemContext =
+  (deps: Pick<TimelineQueriesDeps, 'items'>) =>
+  async (actor: Actor, itemId: string): Promise<TrackItemWithContext> => {
+    const loaded = await deps.items.findByIdForUser(actor, itemId);
+    if (!loaded) throw new NotFoundError('track item');
+    return loaded;
+  };

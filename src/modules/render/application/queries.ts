@@ -26,6 +26,8 @@ export type JobDTO = {
   projectId: string;
   kind: JobKind;
   status: JobStatus;
+  /** What the job works on (itemId, sceneId, scope, author…). */
+  payload: Record<string, unknown>;
   error: string | null;
   attempts: number;
   createdAt: string;
@@ -52,6 +54,7 @@ const toJobDTO = (job: JobEntity): JobDTO => ({
   projectId: job.projectId,
   kind: job.kind,
   status: job.status,
+  payload: job.payload ?? {},
   error: job.error,
   attempts: job.attempts,
   createdAt: job.createdAt.toISOString(),

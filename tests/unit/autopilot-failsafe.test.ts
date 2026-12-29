@@ -122,35 +122,3 @@ describe('autopilot failsafe: the plan always finishes', () => {
     expect(enqueue).not.toHaveBeenCalled(); // plan has no items
   });
 });
-
-describe('autopilot resume', () => {
-  it('continues an interrupted run without planning or creating twice', async () => {
-    const { deps, createScene } = buildDeps();
-    const saved = new Map<string, unknown>();
-    const checkpoints = {
-      load: async <T>(id: string) => (saved.get(id) as T | undefined) ?? null,
-      save: async (id: string, data: unknown) => void saved.set(id, structuredClone(data)),
-      clear: async (id: string) => void saved.delete(id),
-    };
-    const autopilot = runProjectAutopilot({ ...deps, checkpoints } as unknown as AutopilotDeps);
-    const run = (signal: AbortSignal, onScene: () => void) =>
-      autopilot.execute(
-        { userId: 'u1' },
-        'p1',
-        (data) => {
-          if (data.type === 'autopilot-scene') onScene();
-        },
-        signal,
-        'job-autopilot',
-      );
-
-    const interrupted = new AbortController();
-    await expect(run(interrupted.signal, () => interrupted.abort())).rejects.toThrow();
-    await run(new AbortController().signal, () => {});
-
-    expect(deps.resolveRuntime).toHaveBeenCalledTimes(1);
-    const titles = createScene.mock.calls.map(([, cmd]) => cmd.title);
-    expect(titles.filter((t) => t === 'Scene One')).toHaveLength(1);
-    expect(saved.size).toBe(0);
-  });
-});

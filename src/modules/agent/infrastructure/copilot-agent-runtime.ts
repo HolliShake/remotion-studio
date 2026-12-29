@@ -94,26 +94,12 @@ export const createCopilotAgentRuntime = (options: CopilotRuntimeOptions): Agent
     };
     session.on(forward);
 
-    // Cancelling must stop the model, or it keeps spending premium requests.
-    const abort = (): void => {
-      void session.abort().catch(() => undefined);
-    };
-    signal.addEventListener('abort', abort, { once: true });
-
     try {
-      signal.throwIfAborted();
       await session.sendAndWait({ prompt: task.userPrompt }, 1000 * 60 * 10);
     } finally {
-      signal.removeEventListener('abort', abort);
       await session.disconnect().catch((error: unknown) => {
         logger.debug({ error }, 'copilot session disconnect failed');
       });
-      // Each client spawns a CLI process; stop it so they do not pile up.
-      try {
-        await client.stop();
-      } catch (error) {
-        logger.debug({ error }, 'copilot client stop failed');
-      }
     }
 
     for (const event of events) {

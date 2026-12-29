@@ -116,42 +116,6 @@ export const requeueJob = async (
   return 'requeued';
 };
 
-/**
- * A failed item job is obsolete once its clip is gone or a newer job was
- * queued for it: retrying would spend credit and could overwrite newer work.
- */
-const isSuperseded = async (deps: RecoveryDeps, row: Job): Promise<boolean> => {
-  const itemId = itemIdOfJobPayload(row.payload);
-  if (!itemId) return false;
-  const item = await deps.db
-    .select({ id: trackItem.id })
-    .from(trackItem)
-    .where(eq(trackItem.id, itemId))
-    .get();
-  if (!item) return true;
-  const siblings = await deps.db.select().from(job).where(eq(job.projectId, row.projectId)).all();
-  return siblings.some(
-    (other) => other.createdAt > row.createdAt && itemIdOfJobPayload(other.payload) === itemId,
-  );
-};
-
-/**
- * Guarantees every `queued` row has a queue entry. Safe to call at any time
- * (idempotency keys dedupe), so the worker also runs it periodically: a job
- * whose enqueue was lost does not have to wait for a restart.
- */
-export const ensureQueuedJobs = async (deps: RecoveryDeps): Promise<number> => {
-  let ensured = 0;
-  const queuedJobs = await deps.db.select().from(job).where(eq(job.status, 'queued')).all();
-  for (const row of queuedJobs) {
-    if (await enqueueForAttempt(row.id, row.attempts + 1)) {
-      ensured += 1;
-      deps.log('queued job re-ensured in the worker queue', { jobId: row.id, kind: row.kind });
-    }
-  }
-  return ensured;
-};
-
 const releaseOrphanedGeneratingItems = async (deps: RecoveryDeps): Promise<number> => {
   const generatingItems = await deps.db
     .select()
@@ -223,7 +187,7 @@ export const recoverJobs = async (deps: RecoveryDeps): Promise<RecoverySummary> 
 
   const failedJobs = await deps.db.select().from(job).where(eq(job.status, 'failed')).all();
   for (const row of failedJobs) {
-    if (isPoisonPill(row.attempts) || (await isSuperseded(deps, row))) {
+    if (isPoisonPill(row.attempts)) {
       summary.skipped += 1;
       continue;
     }
@@ -237,7 +201,15 @@ export const recoverJobs = async (deps: RecoveryDeps): Promise<RecoverySummary> 
     }
   }
 
-  summary.ensured = await ensureQueuedJobs(deps);
+  const queuedJobs = await deps.db.select().from(job).where(eq(job.status, 'queued')).all();
+  for (const row of queuedJobs) {
+    // Idempotency key dedupes against the entry that already exists.
+    const enqueued = await enqueueForAttempt(row.id, row.attempts + 1);
+    if (enqueued) {
+      summary.ensured += 1;
+      deps.log('queued job re-ensured in the worker queue', { jobId: row.id, kind: row.kind });
+    }
+  }
 
   summary.releasedItems = await releaseOrphanedGeneratingItems(deps);
   return summary;
@@ -264,7 +236,7 @@ export const recoverFailedJobsForUser = async (
     .all();
   const results: UserRecoveryResult[] = [];
   for (const { job: row } of rows) {
-    if (row.status !== 'failed' || (await isSuperseded(deps, row))) continue;
+    if (row.status !== 'failed') continue;
     const outcome = await requeueJob(deps, row, row.error ?? 'Recovered by the user.');
     if (outcome) results.push({ jobId: row.id, outcome });
   }

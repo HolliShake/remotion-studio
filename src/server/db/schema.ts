@@ -238,7 +238,9 @@ export const job = sqliteTable(
   {
     id: id(),
     projectId: projectRef(),
-    kind: text('kind', { enum: ['agent', 'audio', 'autopilot', 'preview', 'render'] }).notNull(),
+    kind: text('kind', {
+      enum: ['agent', 'audio', 'autopilot', 'preview', 'render', 'still'],
+    }).notNull(),
     status: text('status', {
       enum: ['queued', 'running', 'succeeded', 'failed', 'cancelled'],
     })

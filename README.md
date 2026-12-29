@@ -83,7 +83,23 @@ A user's own connection always takes precedence over the server's `AGENT_RUNTIME
 
 **Project autopilot + memory.md:** every project carries a project-level prompt (set at creation or in the studio's project dialog). One agent reads it together with the project's `memory.md`, plans _every_ scene and track item in one JSON plan, creates them and queues a generation job per item — then appends what it learned to `memory.md` so the next run builds on it. Runs as a background job; also available over MCP (`autopilot_project`).
 
-**Built-in MCP server:** the whole app is exposed as MCP tools at `POST /api/mcp` (Streamable HTTP, stateless) — projects, scenes, items, generation jobs, memory and autopilot. Any MCP client (Claude Desktop, Cursor, …) connects with the personal token from AI settings: `Authorization: Bearer mcp_…`.
+**Built-in MCP server:** the whole app is exposed as MCP tools at `POST /api/mcp` (Streamable HTTP, stateless) — 40 tools covering projects, scenes, tracks, clips, assets, clip code, generation, rendering and download, so an external agent can take a project from empty to a finished MP4 through this one endpoint. Any MCP client (Claude Desktop, Cursor, …) connects with the personal token from AI settings: `Authorization: Bearer mcp_…`.
+
+| Area               | Tools                                                                                                                                                                                          |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Projects & memory  | `list_projects`, `get_project`, `create_project`, `update_project`, `update_project_prompt`, `delete_project`, `read_memory`, `write_memory`                                                   |
+| Scenes & files     | `create_scene`, `get_scene`, `update_scene`, `delete_scene`, `list_scene_files`, `read_scene_file`                                                                                             |
+| Timeline           | `create_track_item` (prompt, asset or scene-reference clip), `update_item`, `update_item_prompt`, `update_item_effects`, `update_item_settings`, `delete_item`, `update_track`, `list_effects` |
+| Assets             | `upload_asset` (base64; audio, images, video, WOFF2 fonts — content-checked), `list_assets`, `delete_asset`                                                                                    |
+| Clip code & stills | `write_item_code`, `render_still`, `get_still`                                                                                                                                                 |
+| Generation & jobs  | `generate_item`, `autopilot_project`, `assemble_final_cut`, `get_job` (with events), `wait_for_job` (long poll), `list_jobs`, `cancel_job`, `recover_jobs`                                     |
+| Render             | `render_scene`, `render_project`, `get_render`, `download_render` (the MP4 as base64; `get_render` also returns a Bearer-authenticated download URL)                                           |
+
+**Clips authored by the MCP client.** Without a model key the deterministic runtimes only produce templates. `write_item_code` lets the MCP client — itself a capable model — write a video item's component (`index.tsx` plus optional sibling files). The studio never trusts it blindly: the job runs the same typecheck (with the import allowlist), still render, timeline compile and git commit as every generated clip. A failing clip is reported once with the compiler or render errors in `get_job` and the client resubmits; the studio never retries or "repairs" authored code in place. The same path guards apply as for the writing agent: files stay inside the item folder and only `.ts`, `.tsx`, `.json` and `.css` are accepted.
+
+**Whole-project export.** `render_project` (and `POST /api/projects/:id/render`) exports the Final Cut scene when the autopilot or `assemble_final_cut` created one — otherwise every scene in `position` order. Exporting both would play the project twice.
+
+A complete example — a 56-second teaser for the studio itself, built entirely over MCP (fonts and music uploaded as assets, 13 authored clips across 7 scenes, assembled into a Final Cut and rendered) — lives in `scripts/teaser/`.
 
 ## What is implemented
 
@@ -108,38 +124,6 @@ A user's own connection always takes precedence over the server's `AGENT_RUNTIME
 - **Live studio (no refreshes):** the studio subscribes to the project's SSE event stream the whole time it is open; when any job reaches a terminal state, every affected query (scenes, timelines, scene files, assets) is invalidated and refetched, a finished preview build reloads the player iframe by itself, and refocusing the tab refetches stale data.
 - **Poison pill + job recovery:** every job owns an attempt budget (`JOB_MAX_ATTEMPTS`, default 3). Failed jobs are retried automatically; jobs that keep failing — or keep crashing the worker — hit the cap and are quarantined as a _poison pill_ so one bad job can never block the queue. On boot, crashed `running` jobs are resumed (or quarantined at the cap), failed jobs within the budget are requeued, every pending job is guaranteed a queue entry (idempotency-keyed, safe to repeat), and items stuck in `generating` are released. `POST /api/jobs/recover` continues every failed job of the signed-in user's projects; the activity feed shows `Failed — retrying (attempt 2 of 3)` and `Poison pill · quarantined` milestones.
 - **Modern thin scrollbars:** slim, rounded, theme-tinted scrollbars everywhere (transparent track, floating thumb that brightens on hover and tints with the primary color while dragging).
-
-## Resume, cost saving and production rendering
-
-- **Resume:** interrupted jobs continue from a checkpoint (`<data>/checkpoints/<jobId>.json`). Finished clip code is re-validated instead of regenerated, the autopilot reuses its saved plan, and generated speech is not bought twice. Pending jobs with a lost queue entry are picked up within a minute. A time-limit hit is a retryable failure, not a cancellation.
-- **Credit/token use:** rejected credentials are not retried, failed jobs superseded by a newer one are not replayed, repair feedback is capped, Anthropic prompt caching is requested and token usage is shown in the activity feed (AI SDK runtimes).
-- **Production export:** H.264 (`yuv420p`, BT.709, CRF 18) with AAC 320k. The file is verified before it appears in `renders/`. Exports are refused while a generated clip is not `ready` (**behaviour change**; `RENDER_ALLOW_DRAFT=true` restores draft exports) and when scenes differ in size or fps.
-- **Settings:** `RENDER_CRF`, `RENDER_CONCURRENCY`, `RENDER_ALLOW_DRAFT`, `JOB_TIMEOUT_SECS` (default 7200), `REMOTION_BROWSER_EXECUTABLE` (see `.env.example`).
-
-## Connecting an AI client (MCP)
-
-Copy your token from **AI settings**, then keep both `pnpm dev` and `pnpm dev:worker` running (installed copy: `remotionstudio start`, port 3210).
-
-**Clients that support HTTP MCP:** URL `http://localhost:3000/api/mcp`, header `Authorization: Bearer mcp_…`.
-
-**Clients that launch a command** (for example Claude Desktop):
-
-```json
-{
-  "mcpServers": {
-    "remotion-studio": {
-      "command": "node",
-      "args": ["/absolute/path/to/project/bin/remotionstudio-mcp.mjs"],
-      "env": {
-        "REMOTIONSTUDIO_URL": "http://localhost:3000",
-        "REMOTIONSTUDIO_MCP_TOKEN": "mcp_…"
-      }
-    }
-  }
-}
-```
-
-Test the connection by running the script with `--check` and the same two variables. The AI should start with `studio_status`, use `wait_for_job` after queuing work and `check_render_readiness` before rendering. Delete tools require `confirm: true`; deleting a project is only possible in the web app.
 
 ## Project layout
 

@@ -1,5 +1,6 @@
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { getContainer } from '@/server/container';
+import { env } from '@/env';
 import { createStudioMcpServer } from '@/modules/mcp/server/studio-mcp-server';
 
 /**
@@ -33,6 +34,9 @@ export async function POST(request: Request): Promise<Response> {
   const transport = new WebStandardStreamableHTTPServerTransport({
     // Stateless: every request is standalone, safe with multiple clients.
     sessionIdGenerator: undefined,
+    // upload_asset sends files as base64 (+33%): allow the studio's own upload
+    // cap instead of the SDK's 4 MB default.
+    maxRequestBodySize: Math.ceil((env.MAX_UPLOAD_MB * 1024 * 1024 * 4) / 3) + 1024 * 1024,
   });
   await server.connect(transport);
   // Note: no close here — the response body streams lazily, and closing the

@@ -33,3 +33,6 @@ playwright-report/
 # archive
 *.zip
 *.tar.gz
+
+# Teaser pipeline output (built over MCP)
+scripts/teaser/output/

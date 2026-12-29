@@ -18,8 +18,6 @@ import {
   ITEM_BRIEF_REJECTION,
   STUDIO_FULL_GUIDE,
 } from '@/shared/studio-guide';
-import type { CheckpointStore } from '@/server/jobs/checkpoints';
-import { JobCancelledError } from '@/server/jobs/cancelled';
 
 /** Hard caps so one runaway plan cannot fill the database or the worker. */
 export const AUTOPILOT_MAX_SCENES = 12;
@@ -83,18 +81,7 @@ export type AutopilotDeps = {
   ) => Promise<CommandResult<{ itemId: string }>>;
   /** Resolves the owner's agent runtime (Copilot or custom provider). */
   resolveRuntime: (userId: string) => Promise<AgentRuntime>;
-  /** Lets an interrupted run continue its plan instead of planning again. */
-  checkpoints?: CheckpointStore;
 };
-
-/** Progress of one autopilot job: the paid-for plan and what already exists. */
-interface AutopilotCheckpoint {
-  plan: AutopilotPlan;
-  scenes: Record<
-    string,
-    { sceneId: string; done?: boolean; items: Record<string, { itemId: string; jobId?: string }> }
-  >;
-}
 
 export const queueProjectAutopilot =
   (deps: { projects: ProjectRepository; queue: JobQueue }) =>
@@ -327,7 +314,6 @@ export const runProjectAutopilot = (deps: AutopilotDeps) => {
     projectId: string,
     emit: (data: { type: string } & Record<string, unknown>) => Promise<void> | void,
     signal: AbortSignal,
-    jobId?: string,
   ): Promise<CommandResult<void>> => {
     const project = await deps.projects.findByIdForUser(actor, projectId);
     if (!project) return err(new NotFoundError('project'));
@@ -336,54 +322,37 @@ export const runProjectAutopilot = (deps: AutopilotDeps) => {
     const memory = await deps.workspace.readMemoryFile(project.projectAbsPath);
     emit({ type: 'autopilot-status', message: 'Planning scenes from the project prompt…' });
 
-    let progress = jobId
-      ? ((await deps.checkpoints?.load<AutopilotCheckpoint>(jobId)) ?? null)
-      : null;
-    const save = async (): Promise<void> => {
-      if (jobId && progress) await deps.checkpoints?.save(jobId, progress);
-    };
-    const assertNotCancelled = (): void => {
-      if (signal.aborted) throw new JobCancelledError();
-    };
-    if (progress) {
-      emit({
-        type: 'autopilot-status',
-        message: 'Resuming the saved plan — no new planning call.',
-      });
-    } else {
-      const runtime = await deps.resolveRuntime(actor.userId);
-      const prompt = buildPlanningPrompt({
-        projectPrompt: project.prompt ?? '',
-        memory,
-        // The final-cut scene is assembly, not creative content: never show it
-        // to the planner as something that already exists.
-        existingScenes: existing
-          .filter((s) => s.title !== FINAL_SCENE_TITLE)
-          .map((s) => ({ title: s.title, description: s.description })),
-      });
+    const runtime = await deps.resolveRuntime(actor.userId);
+    const prompt = buildPlanningPrompt({
+      projectPrompt: project.prompt ?? '',
+      memory,
+      // The final-cut scene is assembly, not creative content: never show it
+      // to the planner as something that already exists.
+      existingScenes: existing
+        .filter((s) => s.title !== FINAL_SCENE_TITLE)
+        .map((s) => ({ title: s.title, description: s.description })),
+    });
 
-      let planText = '';
-      for await (const event of runtime.run(
-        {
-          systemPrompt:
-            "You plan Remotion video projects. You know the studio's data model, its agents and its rules — they are stated in the task and are facts, never guesses. You always answer with a single JSON object and nothing else.",
-          userPrompt: prompt,
-          prompt,
-          tools: [],
-          maxTurns: 2,
-          responseMode: 'complete',
-        },
-        signal,
-      )) {
-        if (event.type === 'status') planText += event.message;
-      }
-      if (planText.trim().length === 0) {
-        return err(new BadRequestError('The planning agent returned an empty plan. Try again.'));
-      }
-      progress = { plan: parsePlan(planText), scenes: {} };
-      await save();
+    let planText = '';
+    for await (const event of runtime.run(
+      {
+        systemPrompt:
+          "You plan Remotion video projects. You know the studio's data model, its agents and its rules — they are stated in the task and are facts, never guesses. You always answer with a single JSON object and nothing else.",
+        userPrompt: prompt,
+        prompt,
+        tools: [],
+        maxTurns: 2,
+        responseMode: 'complete',
+      },
+      signal,
+    )) {
+      if (event.type === 'status') planText += event.message;
     }
-    const { plan } = progress;
+    if (planText.trim().length === 0) {
+      return err(new BadRequestError('The planning agent returned an empty plan. Try again.'));
+    }
+
+    const plan = parsePlan(planText);
     emit({
       type: 'autopilot-plan',
       message: `Plan ready: ${plan.scenes.length} scene(s), ${plan.scenes.reduce((n, s) => n + s.items.length, 0)} item(s).`,
@@ -394,77 +363,52 @@ export const runProjectAutopilot = (deps: AutopilotDeps) => {
     // gets its own try/catch and the run always finishes with a summary.
     const queuedJobIds: string[] = [];
     const failedScenes: string[] = [];
-    for (const [sceneIndex, scenePlan] of plan.scenes.entries()) {
-      assertNotCancelled();
-      let state = progress.scenes[sceneIndex];
-      if (state?.done) {
-        queuedJobIds.push(...Object.values(state.items).flatMap((i) => (i.jobId ? [i.jobId] : [])));
-        continue;
-      }
+    for (const scenePlan of plan.scenes) {
       try {
-        if (!state) {
-          const created = await deps.createScene(actor, {
-            projectId,
-            title: scenePlan.title,
-            description: scenePlan.description ?? null,
-            durationInFrames: Math.min(scenePlan.durationInFrames, 6000),
+        const created = await deps.createScene(actor, {
+          projectId,
+          title: scenePlan.title,
+          description: scenePlan.description ?? null,
+          durationInFrames: Math.min(scenePlan.durationInFrames, 6000),
+        });
+        if (created.isErr()) {
+          failedScenes.push(scenePlan.title);
+          emit({
+            type: 'autopilot-scene-failed',
+            message: `Scene "${scenePlan.title}" could not be created: ${created.error.message}. Continuing with the remaining scenes.`,
           });
-          if (created.isErr()) {
-            failedScenes.push(scenePlan.title);
-            emit({
-              type: 'autopilot-scene-failed',
-              message: `Scene "${scenePlan.title}" could not be created: ${created.error.message}. Continuing with the remaining scenes.`,
-            });
-            continue;
-          }
-          state = { sceneId: (created.value as { id: string }).id, items: {} };
-          progress.scenes[sceneIndex] = state;
-          await save();
+          continue;
         }
-        const { sceneId } = state;
+        const sceneId = (created.value as { id: string }).id;
         const timeline = await getSceneTimeline({
           tracks: deps.tracks,
           items: deps.items,
           scenes: deps.scenes,
         })(actor, sceneId);
-        for (const [itemIndex, itemPlan] of scenePlan.items.entries()) {
-          assertNotCancelled();
-          let entry = state.items[itemIndex];
-          if (!entry) {
-            const track = timeline.tracks.find((t) => t.type === itemPlan.trackType);
-            if (!track) continue;
-            const item = await deps.createTrackItem(actor, {
-              trackId: track.id,
-              source: 'prompt',
-              prompt: itemPlan.prompt,
-              startFrame: itemPlan.startFrame,
-              durationInFrames: Math.min(itemPlan.durationInFrames, AUTOPILOT_MAX_ITEM_FRAMES),
-            });
-            if (item.isErr()) continue; // overlap or cap: skip, keep the rest
-            entry = { itemId: item.value.itemId };
-            state.items[itemIndex] = entry;
-            await save();
-          }
-          if (!entry.jobId) {
-            const queued = await deps.queue.enqueue({
-              projectId,
-              kind: 'agent',
-              payload: { itemId: entry.itemId },
-            });
-            entry.jobId = queued.jobId;
-            await save();
-          }
-          queuedJobIds.push(entry.jobId);
+        for (const itemPlan of scenePlan.items) {
+          const track = timeline.tracks.find((t) => t.type === itemPlan.trackType);
+          if (!track) continue;
+          const item = await deps.createTrackItem(actor, {
+            trackId: track.id,
+            source: 'prompt',
+            prompt: itemPlan.prompt,
+            startFrame: itemPlan.startFrame,
+            durationInFrames: Math.min(itemPlan.durationInFrames, AUTOPILOT_MAX_ITEM_FRAMES),
+          });
+          if (item.isErr()) continue; // overlap or cap: skip, keep the rest
+          const { jobId } = await deps.queue.enqueue({
+            projectId,
+            kind: 'agent',
+            payload: { itemId: item.value.itemId },
+          });
+          queuedJobIds.push(jobId);
         }
-        state.done = true;
-        await save();
         emit({
           type: 'autopilot-scene',
           message: `Scene "${scenePlan.title}" created.`,
           sceneId,
         });
       } catch (error) {
-        if (error instanceof JobCancelledError) throw error;
         // A crashed scene must not stop the project: keep going.
         failedScenes.push(scenePlan.title);
         emit({
@@ -530,7 +474,6 @@ export const runProjectAutopilot = (deps: AutopilotDeps) => {
           ? `Autopilot finished with ${failedScenes.length} scene(s) skipped and ${queuedJobIds.length} generation job(s) queued.`
           : `Autopilot finished: ${queuedJobIds.length} generation job(s) queued.`,
     });
-    if (jobId) await deps.checkpoints?.clear(jobId);
     return ok();
   };
 

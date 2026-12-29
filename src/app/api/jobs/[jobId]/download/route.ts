@@ -4,19 +4,38 @@ import path from 'node:path';
 import { getContainer } from '@/server/container';
 import { getSession } from '@/server/session';
 import { BadRequestError, NotFoundError, UnauthorizedError } from '@/shared/errors';
+import type { Actor } from '@/shared/types';
+
+/**
+ * Resolves the download's actor: a browser session (the studio UI) or the
+ * personal MCP token (an external agent fetching its render through
+ * `get_render`'s download URL).
+ */
+const resolveActor = async (request: Request): Promise<Actor | null> => {
+  const bearer = request.headers
+    .get('authorization')
+    ?.match(/^Bearer\s+(.+)$/i)?.[1]
+    ?.trim();
+  if (bearer) {
+    const actor = await getContainer().aiSettings.resolveMcpActor(bearer);
+    return actor ?? null;
+  }
+  const session = await getSession().catch(() => null);
+  return session ? { userId: session.userId } : null;
+};
 
 /**
  * Streams a finished render (MP4) from the project's renders folder. The
  * output path comes from the job's own `render-done` event and is re-validated
  * to stay inside that project.
  */
-export async function GET(_request: Request, { params }: { params: Promise<{ jobId: string }> }) {
+export async function GET(request: Request, { params }: { params: Promise<{ jobId: string }> }) {
   const { jobId } = await params;
-  const session = await getSession();
-  if (!session) throw new UnauthorizedError();
+  const actor = await resolveActor(request);
+  if (!actor) throw new UnauthorizedError();
 
   const container = getContainer();
-  const job = await container.queries.getJob({ userId: session.userId }, jobId).catch(() => null);
+  const job = await container.queries.getJob(actor, jobId).catch(() => null);
   if (!job) throw new NotFoundError('job');
   if (job.status !== 'succeeded' || job.kind !== 'render') {
     throw new BadRequestError('This job has no finished render yet.');
@@ -28,7 +47,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ job
   const output = typeof done?.data.output === 'string' ? done.data.output : null;
   if (!output) throw new NotFoundError('file');
 
-  const project = await container.queries.getProject({ userId: session.userId }, job.projectId);
+  const project = await container.queries.getProject(actor, job.projectId);
   const rendersRoot = path.join(project.projectAbsPath, 'renders');
   const resolved = path.resolve(output);
   if (!resolved.startsWith(path.resolve(rendersRoot) + path.sep)) {

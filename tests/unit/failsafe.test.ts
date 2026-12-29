@@ -367,22 +367,3 @@ const createForeignProject = async (db: StudioDatabase['db']): Promise<string> =
   });
   return 'other-project';
 };
-
-describe('recovery: obsolete failures are not replayed', () => {
-  it('skips a failed job when a newer job exists for the same clip', async () => {
-    const { db } = await seed();
-    await insertItem(db, 'redone-item', 'ready');
-    const base = {
-      projectId: 'failsafe-project',
-      kind: 'agent' as const,
-      payload: { itemId: 'redone-item' },
-      attempts: 1,
-    };
-    await db.insert(job).values([
-      { ...base, id: 'old-job', status: 'failed', createdAt: new Date(1_000) },
-      { ...base, id: 'new-job', status: 'succeeded', createdAt: new Date(2_000) },
-    ]);
-    const summary = await recoverJobs({ db, appendEvent: async () => {}, log: () => {} });
-    expect(summary).toMatchObject({ retried: 0, skipped: 1 });
-  });
-});

@@ -111,8 +111,7 @@ export const buildAgentTools = (deps: {
           slug,
           context.item.id,
           path,
-          // A replacer function: `$&`, `$$`… in source code must stay literal.
-          content.replace(find, () => replace),
+          content.replace(find, replace),
         );
         return { edited: path };
       },
@@ -143,23 +142,7 @@ export const buildAgentTools = (deps: {
     tool(
       'get_scene_context',
       'Get the scene size, fps, duration, neighboring items and mentioned assets as JSON.',
-      // Only what helps design the clip: no owner ids or server paths, and
-      // fewer tokens on every later model turn.
-      async () => ({
-        scene: {
-          title: scene.title,
-          description: scene.description,
-          width: scene.width,
-          height: scene.height,
-          fps: scene.fps,
-          durationInFrames: scene.durationInFrames,
-        },
-        item: context.item,
-        trackType: context.trackType,
-        neighbors: context.neighbors,
-        mentionedAssets: context.mentionedAssets,
-        itemAsset: context.itemAsset,
-      }),
+      async () => context,
     ),
     tool('typecheck_scene', 'Typecheck the scene sources; returns compiler errors.', async () => {
       return timed(`tsc --noEmit scenes/${slug}/src`, () =>

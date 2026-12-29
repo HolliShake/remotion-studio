@@ -45,7 +45,7 @@ Tables and what each is for:
 - asset: uploaded/generated media of a project; prompts reference them
   with mentions like @[name](asset:<id>).
 - job / job_event: background work (kinds: agent, audio, autopilot,
-  preview, render) and its event stream; create-then-poll, e.g. get_job.
+  preview, render, still) and its event stream; create-then-poll, e.g. get_job.
 - "Final Cut" scene: the studio assembles it automatically after every
   autopilot run — every other scene as a scene-reference clip in order.
   Never plan it, never create it, never write items into it yourself.
@@ -66,14 +66,33 @@ export const STUDIO_AGENTS_GUIDE = `## The three agents
    queues a generation job per item and assembles the Final Cut.
 3. The built-in MCP server: exposes the studio to external agents over a
    Bearer token. Tools (there are no others — do not invent any):
-   list_projects, get_project, create_project, update_project_prompt,
-   read_memory, write_memory, create_scene, create_track_item,
-   update_item_prompt, generate_item, autopilot_project, get_job,
-   list_jobs, list_assets.
+   list_projects, get_project, create_project, update_project,
+   update_project_prompt (the older prompt-only name), delete_project,
+   read_memory, write_memory,
+   create_scene, get_scene, update_scene, delete_scene, list_scene_files,
+   read_scene_file,
+   create_track_item (prompt, asset or scene-reference clip), update_item,
+   update_item_prompt, update_item_effects, update_item_settings,
+   delete_item, update_track, list_effects,
+   upload_asset, list_assets, delete_asset,
+   write_item_code, render_still, get_still,
+   generate_item, autopilot_project, assemble_final_cut,
+   get_job, wait_for_job, list_jobs, cancel_job, recover_jobs,
+   render_scene, render_project, get_render, download_render.
    Typical flows:
-   - autopilot: create_project(prompt) -> autopilot_project -> poll get_job.
-   - manual: create_scene -> create_track_item (full brief!) ->
-     generate_item -> poll get_job -> update_item_prompt to iterate.`;
+   - autopilot: create_project(prompt) -> autopilot_project -> wait_for_job.
+   - manual with the writing agent: create_scene -> create_track_item (full
+     brief!) -> generate_item -> wait_for_job -> update_item_prompt to iterate.
+   - manual, authored by the MCP client (no model key needed): create_scene ->
+     create_track_item (full brief) -> write_item_code (the component) ->
+     wait_for_job (typecheck + still) -> render_still + get_still to look at it.
+   - whole video: assemble_final_cut -> upload_asset + create_track_item
+     (source "asset") on the Final Cut's audio track -> render_project ->
+     wait_for_job -> get_render / download_render.
+   The MCP client is itself a writing agent: when it authors code with
+   write_item_code it follows the same file contract and design/motion craft
+   rules as the built-in writing agent, and the studio verifies its work the
+   same way (typecheck, still render, compile, commit).`;
 
 // ── The brief standard: the anti-"label-only item" rule ─────────────────────
 

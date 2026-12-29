@@ -32,19 +32,11 @@ export const env = createEnv({
     // A job that fails (or crashes the worker) this many times is quarantined
     // as a poison pill instead of being retried, so the queue always drains.
     JOB_MAX_ATTEMPTS: z.coerce.number().int().positive().default(3),
-    // Browser tabs per render; unset lets Remotion pick from the CPU count.
-    RENDER_CONCURRENCY: z.coerce.number().int().positive().optional(),
-    // H.264 quality: lower is better (18 is visually lossless).
-    RENDER_CRF: z.coerce.number().int().min(1).max(51).default(18),
-    // Allow exports that still contain clips which are not `ready`.
+    RENDER_CONCURRENCY: z.coerce.number().int().positive().default(1),
     RENDER_ALLOW_DRAFT: z
       .string()
       .default('false')
-      .transform((v) => v === 'true' || v === '1'),
-    // Longest a single job (usually a render) may run before it is retried.
-    JOB_TIMEOUT_SECS: z.coerce.number().int().positive().default(7200),
-    // Local Chrome/headless shell, for hosts that cannot download one.
-    REMOTION_BROWSER_EXECUTABLE: z.string().optional(),
+      .transform((value) => value.trim().toLowerCase() === 'true' || value.trim() === '1'),
     // Rendering a still validates every generated item, but needs a headless
     // browser. Deployments without one (serverless sandboxes) can disable the
     // validation; typechecking still runs.
@@ -78,11 +70,8 @@ export const env = createEnv({
     MAX_UPLOAD_MB: process.env.MAX_UPLOAD_MB,
     JOB_MAX_ATTEMPTS: process.env.JOB_MAX_ATTEMPTS,
     RENDER_CONCURRENCY: process.env.RENDER_CONCURRENCY,
-    SCENE_STILL_VALIDATION: process.env.SCENE_STILL_VALIDATION,
-    RENDER_CRF: process.env.RENDER_CRF,
     RENDER_ALLOW_DRAFT: process.env.RENDER_ALLOW_DRAFT,
-    JOB_TIMEOUT_SECS: process.env.JOB_TIMEOUT_SECS,
-    REMOTION_BROWSER_EXECUTABLE: process.env.REMOTION_BROWSER_EXECUTABLE,
+    SCENE_STILL_VALIDATION: process.env.SCENE_STILL_VALIDATION,
     LOG_LEVEL: process.env.LOG_LEVEL,
     NODE_ENV: process.env.NODE_ENV,
   },

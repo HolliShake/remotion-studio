@@ -30,10 +30,6 @@ export const createModelAgentRuntime = (options: {
       tools,
       stopWhen: stepCountIs(task.maxTurns),
       abortSignal: signal,
-      // The system prompt and tools repeat on every step: let Anthropic cache
-      // them. Other providers ignore this key (OpenAI and others cache by
-      // themselves).
-      providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
     });
 
     for (const step of result.steps) {
@@ -47,13 +43,6 @@ export const createModelAgentRuntime = (options: {
           result: JSON.stringify(toolResult.output)?.slice(0, 400),
         };
       }
-    }
-    const usage = result.totalUsage;
-    if (task.responseMode !== 'complete' && usage?.inputTokens !== undefined) {
-      yield {
-        type: 'status',
-        message: `Token usage: ${usage.inputTokens} in (${usage.inputTokenDetails?.cacheReadTokens ?? 0} cached), ${usage.outputTokens ?? 0} out.`,
-      };
     }
     yield {
       type: 'status',

@@ -11,7 +11,7 @@ import { startPreviewServer } from '@/modules/render/infrastructure/preview-serv
 import { project, scene } from '@/server/db/schema';
 import { eq } from 'drizzle-orm';
 import { createRunJob } from './runner';
-import { ensureQueuedJobs, recoverJobs } from '@/server/jobs/recovery';
+import { recoverJobs } from '@/server/jobs/recovery';
 
 /**
  * The worker process: runs the liteque jobs (agent, audio, preview, render)
@@ -74,7 +74,7 @@ const bootstrap = async (): Promise<void> => {
     {
       concurrency: 1,
       pollIntervalMs: 750,
-      timeoutSecs: env.JOB_TIMEOUT_SECS,
+      timeoutSecs: 30 * 60,
     },
   );
 
@@ -83,20 +83,11 @@ const bootstrap = async (): Promise<void> => {
   // crashed `running` jobs continue (or get quarantined when they keep
   // crashing the worker), failed jobs get another attempt, and every pending
   // job is guaranteed a queue entry. See src/server/jobs/recovery.ts.
-  const recoveryDeps = {
+  const recoverySummary = await recoverJobs({
     db,
-    appendEvent: (jobId: string, data: { type: string } & Record<string, unknown>) =>
-      container.events.append(jobId, data),
-    log: (message: string, data?: Record<string, unknown>) => logger.warn(data ?? {}, message),
-  };
-  const recoverySummary = await recoverJobs(recoveryDeps);
-
-  // Pick up pending jobs whose queue entry was lost while the worker runs.
-  setInterval(() => {
-    void ensureQueuedJobs(recoveryDeps).catch((error: unknown) => {
-      logger.error({ error }, 'pending job sweep failed');
-    });
-  }, 60_000).unref();
+    appendEvent: (jobId, data) => container.events.append(jobId, data),
+    log: (message, data) => logger.warn(data ?? {}, message),
+  });
 
   logger.info(
     {

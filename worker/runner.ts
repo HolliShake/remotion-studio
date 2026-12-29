@@ -14,22 +14,22 @@ import {
   createVideoRenderer,
 } from '@/modules/agent/infrastructure/remotion-renderers';
 import { createAgentRuntimeFactory } from '@/modules/agent/infrastructure/runtime-factory';
+import { createSuppliedCodeRuntime } from '@/modules/agent/infrastructure/supplied-code-runtime';
 import { runAgentGenerationJob } from '@/modules/agent/application/orchestrator';
 import { runAudioGenerationJob } from '@/modules/agent/application/audio-job';
 import { createPreviewBuilder } from '@/modules/render/infrastructure/preview-builder';
 import { TrackItem } from '@/modules/timeline/domain/track-item';
 import { saveItemStateUnscoped } from '@/modules/timeline/infrastructure/track-item-repository';
 import { createCopilotConnectionStore } from '@/modules/copilot/infrastructure/copilot-connection-store';
-import { SIMULATED_COPILOT_TOKEN } from '@/modules/copilot/domain/simulation';
-import { resolveCopilotRuntimeConnection } from '@/modules/copilot/application/resolve-runtime-connection';
-import { runProjectAutopilot } from '@/modules/autopilot/application/autopilot';
+import {
+  SIMULATED_COPILOT_TOKEN,
+  isSimulatedCopilotConnection,
+} from '@/modules/copilot/domain/simulation';
+import { runProjectAutopilot, FINAL_SCENE_TITLE } from '@/modules/autopilot/application/autopilot';
 import { releaseItemsOfFailedJob } from '@/server/jobs/failsafe';
 import { maxJobAttempts } from '@/server/jobs/attempts';
+import { isMcpAuthoredJob } from '@/server/jobs/authored';
 import { requeueJob } from '@/server/jobs/recovery';
-import { createFileCheckpointStore } from '@/server/jobs/checkpoints';
-import { NonRetryableJobError } from '@/server/jobs/non-retryable';
-import { assertRenderable, type PreflightScene } from '@/modules/render/application/preflight';
-import { env } from '@/env';
 import { createProjectRepository } from '@/modules/projects/infrastructure/project-repository';
 import { createSceneRepository } from '@/modules/scenes/infrastructure/scene-repository';
 import { createTrackRepository } from '@/modules/timeline/infrastructure/track-repository';
@@ -110,19 +110,18 @@ const resolveUserCopilot = async (
   db: Db,
   userId: string,
 ): Promise<{ token: string; model: string | null } | null> => {
-  const connection = await resolveCopilotRuntimeConnection(userId, {
-    connections: createCopilotConnectionStore(db),
-    githubAccounts: createGithubAccountStore(db),
-  });
-  if (!connection) return null;
-  if (connection.token === SIMULATED_COPILOT_TOKEN) {
-    return { token: connection.token, model: connection.modelId };
+  const row = await createCopilotConnectionStore(db).findByUser(userId);
+  if (!row) return null;
+  if (isSimulatedCopilotConnection(row.login)) {
+    return { token: SIMULATED_COPILOT_TOKEN, model: row.modelId };
   }
+  const githubAccount = await createGithubAccountStore(db).findByUser(userId);
+  if (!githubAccount) return null; // credential users never use real Copilot
   // 'auto (cheapest)' resolves to the subscription's cheapest model.
-  const model = isAutoCheapestModel(connection.modelId)
-    ? await resolveAutoCopilotModel(connection.token)
-    : connection.modelId;
-  return { token: connection.token, model };
+  const model = isAutoCheapestModel(row.modelId)
+    ? await resolveAutoCopilotModel(row.decryptToken())
+    : row.modelId;
+  return { token: row.decryptToken(), model };
 };
 
 const loadJobRow = (db: Db, jobId: string): Promise<Job | undefined> =>
@@ -214,39 +213,6 @@ const quarantineBrokenItem = async (
  */
 export const createRunJob = (container: StudioContainer) => {
   const db = container.db;
-  const checkpoints = createFileCheckpointStore();
-
-  /** Blocks exports that would ship placeholders or mismatched formats. */
-  const preflight = async (
-    projectId: string,
-    rootSceneIds: string[],
-    emit: (data: { type: string } & Record<string, unknown>) => Promise<void>,
-  ): Promise<void> => {
-    const scenes = new Map<string, PreflightScene>();
-    for (const sceneRow of await db
-      .select()
-      .from(scene)
-      .where(eq(scene.projectId, projectId))
-      .all()) {
-      const items = await db
-        .select({ item: trackItem })
-        .from(trackItem)
-        .innerJoin(track, eq(trackItem.trackId, track.id))
-        .where(eq(track.sceneId, sceneRow.id))
-        .all();
-      scenes.set(sceneRow.id, { ...sceneRow, items: items.map((row) => row.item) });
-    }
-    const warnings = assertRenderable(rootSceneIds, scenes, {
-      allowDraft: env.RENDER_ALLOW_DRAFT,
-    });
-    if (warnings.length > 0) {
-      await emit({
-        type: 'validation-warning',
-        message: `Draft export: ${warnings.length} clip(s) are not ready.`,
-        error: warnings.join('\n'),
-      });
-    }
-  };
 
   const dispatch = async (
     row: Job,
@@ -371,12 +337,8 @@ export const createRunJob = (container: StudioContainer) => {
       case 'render': {
         const scope = z.enum(['scene', 'project']).parse(payload.scope);
         const renderer = createVideoRenderer();
-        let lastPercent = -1;
         const emitProgress = (value: number) => {
-          const percent = Math.round(value * 100);
-          if (percent === lastPercent) return; // one event per percent, not per frame
-          lastPercent = percent;
-          void emit({ type: 'render-progress', value: percent });
+          void emit({ type: 'render-progress', value: Math.round(value * 100) });
         };
         /** Renders with a timed command log entry for the verbose feed. */
         const renderWithLog = async <T>(command: string, fn: () => Promise<T>): Promise<T> => {
@@ -401,7 +363,6 @@ export const createRunJob = (container: StudioContainer) => {
           const sceneId = z.string().parse(payload.sceneId);
           const sceneRow = await loadSceneWithProject(db, sceneId);
           if (!sceneRow) throw new Error('The scene no longer exists.');
-          await preflight(row.projectId, [sceneId], emit);
           await emit({
             type: 'render-start',
             message: `Rendering scene "${sceneRow.scene.title}".`,
@@ -414,14 +375,12 @@ export const createRunJob = (container: StudioContainer) => {
                 projectAbsPath: sceneRow.projectAbsPath,
                 scene: toSceneInput(sceneRow.scene, sceneRow.projectAbsPath),
                 onProgress: emitProgress,
-                signal,
               }),
             );
           let output: string;
           try {
             output = await renderOnce();
           } catch (error) {
-            if (signal.aborted) throw error;
             // Self-repair: a stale or broken timeline is the most common
             // render failure — recompile from the database and retry once.
             await emit({
@@ -448,30 +407,31 @@ export const createRunJob = (container: StudioContainer) => {
         const projectId = z.string().parse(payload.projectId);
         const projectRow = await db.select().from(project).where(eq(project.id, projectId)).get();
         if (!projectRow) throw new Error('The project no longer exists.');
-        const scenes = (
+        const allScenes = (
           await db.select().from(scene).where(eq(scene.projectId, projectId)).all()
         ).sort((a, b) => a.position - b.position);
-        await preflight(
-          projectId,
-          scenes.map((s) => s.id),
-          emit,
-        );
-        await emit({ type: 'render-start', message: `Exporting ${scenes.length} scenes.` });
-        const command = `remotion render project (${scenes.length} scenes) --codec=h264`;
+        // The Final Cut already holds every scene in order: exporting the
+        // other scenes as well would play the whole project twice.
+        const finalCut = allScenes.find((row) => row.title === FINAL_SCENE_TITLE);
+        const scenes = finalCut ? [finalCut] : allScenes;
+        if (scenes.length === 0) throw new Error('The project has no scenes to export.');
+        await emit({
+          type: 'render-start',
+          message: finalCut ? 'Exporting the Final Cut.' : `Exporting ${scenes.length} scenes.`,
+        });
+        const command = `remotion render project (${scenes.length} scene${scenes.length === 1 ? '' : 's'}) --codec=h264`;
         const renderOnce = () =>
           renderWithLog(command, () =>
             renderer.renderProject({
               projectAbsPath: projectRow.projectAbsPath,
               scenes: scenes.map((sceneRow) => toSceneInput(sceneRow, projectRow.projectAbsPath)),
               onProgress: emitProgress,
-              signal,
             }),
           );
         let output: string;
         try {
           output = await renderOnce();
         } catch (error) {
-          if (signal.aborted) throw error;
           await emit({
             type: 'render-repair',
             message: `The export failed; recompiling every timeline and retrying once. (${
@@ -494,10 +454,36 @@ export const createRunJob = (container: StudioContainer) => {
         return;
       }
 
+      case 'still': {
+        // One preview frame, rendered by the worker like every other bundle
+        // job so the web app never loads the bundler.
+        const sceneId = z.string().parse(payload.sceneId);
+        const sceneRow = await loadSceneWithProject(db, sceneId);
+        if (!sceneRow) throw new Error('The scene no longer exists.');
+        const frame = z.number().int().min(0).optional().parse(payload.frame);
+        const target = Math.min(
+          frame ?? Math.floor(sceneRow.scene.durationInFrames / 2),
+          sceneRow.scene.durationInFrames - 1,
+        );
+        await emit({
+          type: 'render-start',
+          message: `Rendering a still of "${sceneRow.scene.title}" at frame ${target}.`,
+          sceneId,
+        });
+        const output = await createStillRenderer().renderStill({
+          projectAbsPath: sceneRow.projectAbsPath,
+          sceneSlug: sceneRow.scene.slug,
+          sceneId: sceneRow.scene.id,
+          frame: target,
+        });
+        await emit({ type: 'still-done', output, fileName: pathBaseName(output), frame: target });
+        return;
+      }
+
       case 'agent': {
         const itemId = z.string().parse(payload.itemId);
         // Login-method policy: Copilot only for GitHub-login users (their
-        // current GitHub OAuth token) — or the simulated subscription
+        // OAuth token synced at sign-in) — or the simulated subscription
         // any user opted into; custom provider keys for the rest.
         const providerStore = createProviderConfigStore(db, {
           encrypt: encryptToken,
@@ -520,8 +506,11 @@ export const createRunJob = (container: StudioContainer) => {
           stillRenderer: createStillRenderer(),
           timeline: container.timeline,
           saveItemState: (item) => saveItemStateUnscoped(db, item),
-          createAgentRuntime: createAgentRuntimeFactory({ resolveCopilot, resolveProvider }),
-          checkpoints,
+          // Code authored over MCP is verified, not written: no model runs.
+          createAgentRuntime:
+            payload.author === 'mcp'
+              ? () => createSuppliedCodeRuntime()
+              : createAgentRuntimeFactory({ resolveCopilot, resolveProvider }),
         })({
           jobId: row.id,
           itemId,
@@ -551,7 +540,6 @@ export const createRunJob = (container: StudioContainer) => {
           items: createTrackItemRepository(db),
           workspace: container.workspace,
           queue: container.queue,
-          checkpoints,
           createScene: container.commands.createScene,
           updateScene: container.commands.updateScene,
           createTrackItem: container.commands.createTrackItem,
@@ -576,7 +564,7 @@ export const createRunJob = (container: StudioContainer) => {
             return factory(userId);
           },
         });
-        const result = await autopilot.execute(actor, row.projectId, emit, signal, row.id);
+        const result = await autopilot.execute(actor, row.projectId, emit, signal);
         if (result.isErr()) throw result.error;
         return;
       }
@@ -592,7 +580,6 @@ export const createRunJob = (container: StudioContainer) => {
           timeline: container.timeline,
           workspace: container.workspace,
           saveItemState: (item) => saveItemStateUnscoped(db, item),
-          checkpoints,
         })({
           jobId: row.id,
           itemId,
@@ -690,11 +677,7 @@ export const createRunJob = (container: StudioContainer) => {
       });
     } catch (error) {
       clearInterval(cancelTimer);
-      // Only a user cancel is final. A queue timeout also aborts the signal,
-      // but that job is unfinished work and must be retried.
-      const userCancelled = await isCancelled();
-      const timedOut = !userCancelled && dequeued.abortSignal.aborted;
-      if (userCancelled || (!timedOut && (isJobCancelledError(error) || signal.aborted))) {
+      if (isJobCancelledError(error) || signal.aborted) {
         await container.events.setStatus(row.id, 'cancelled');
         await emit({ type: 'status', status: 'cancelled' });
         await emit({
@@ -713,11 +696,7 @@ export const createRunJob = (container: StudioContainer) => {
         );
         return;
       }
-      const message = timedOut
-        ? `The job exceeded the ${env.JOB_TIMEOUT_SECS}s time limit.`
-        : error instanceof Error
-          ? error.message
-          : String(error);
+      const message = error instanceof Error ? error.message : String(error);
       logger.error({ jobId: row.id, error: message, attempt }, 'job failed');
       await container.events.setStatus(row.id, 'failed', message);
       await emit({ type: 'status', status: 'failed', error: message, attempt });
@@ -736,9 +715,13 @@ export const createRunJob = (container: StudioContainer) => {
         row.payload,
         message,
       );
-      if (error instanceof NonRetryableJobError && !timedOut) {
-        // Spend the attempt budget so boot recovery does not replay it either.
-        await db.update(job).set({ attempts: maxJobAttempts() }).where(eq(job.id, row.id));
+      // Code authored over MCP cannot change between attempts (the rollback
+      // removed it, and the client resubmits a fixed version): fail once.
+      if (isMcpAuthoredJob(row)) {
+        logger.info(
+          { jobId: row.id },
+          'MCP-authored clip failed verification; waiting for a resubmission',
+        );
         return;
       }
       // Failed jobs continue — a short delay, then one more attempt. Jobs
