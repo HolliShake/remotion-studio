@@ -2,6 +2,8 @@ import { getDatabase, type Db } from '@/server/db/db';
 import { createJobQueue, type JobQueue } from '@/server/jobs/queue';
 import { createJobEventStore, type JobEventStore } from '@/server/jobs/events';
 import { createFileWorkspace } from '@/modules/projects/infrastructure/file-workspace';
+import { installOfficialRemotionSkills } from '@/modules/projects/infrastructure/remotion-skill-installer';
+import type { RemotionSkillsInstaller } from '@/modules/projects/application/ports';
 import { createProjectRepository } from '@/modules/projects/infrastructure/project-repository';
 import {
   createProject as createProjectCommand,
@@ -153,8 +155,13 @@ export interface StudioContainer {
  * Composition root: wires ports to adapters. Both the Next.js app and the
  * worker reuse these handlers; the worker adds the render/agent adapters.
  */
-export const createContainer = (db: Db): StudioContainer => {
-  const workspace = createFileWorkspace();
+export const createContainer = (
+  db: Db,
+  options: { installRemotionSkills?: RemotionSkillsInstaller } = {},
+): StudioContainer => {
+  const workspace = createFileWorkspace(
+    options.installRemotionSkills ?? installOfficialRemotionSkills,
+  );
   const queue = createJobQueue(db);
   const events = createJobEventStore(db);
 

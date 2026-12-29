@@ -1,5 +1,5 @@
 import {
-  AGENT_SYSTEM_PROMPT,
+  buildAgentSystemPrompt,
   MAX_AGENT_TURNS,
   MAX_REPAIR_ATTEMPTS,
   ITEM_ENTRY_FILE,
@@ -81,6 +81,10 @@ export const runAgentGenerationJob =
     }
 
     await assertNotCancelled(ctx);
+    const remotionMarkupSkill = await deps.workspace.loadRemotionMarkupSkill(
+      context.projectAbsPath,
+    );
+    const systemPrompt = buildAgentSystemPrompt(remotionMarkupSkill);
     const runtime = await deps.createAgentRuntime(context.userId);
     await ctx.emit({ type: 'status', status: 'running', runtime: runtime.name });
     // A runtime that cannot revise its own output (MCP-authored code) gets
@@ -189,7 +193,7 @@ export const runAgentGenerationJob =
       try {
         for await (const event of runtime.run(
           {
-            systemPrompt: AGENT_SYSTEM_PROMPT,
+            systemPrompt,
             userPrompt,
             prompt: context.item.prompt ?? '',
             tools,

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createFileWorkspace } from '@/modules/projects/infrastructure/file-workspace';
+import { createTestFileWorkspace } from '../helpers/remotion-skills';
 import type { SceneEntity } from '@/modules/scenes/domain/scene';
 
 const fsRm = (target: string): Promise<void> => fs.rm(target, { recursive: true, force: true });
@@ -29,7 +29,7 @@ const sceneEntity = (projectId: string): SceneEntity => ({
 });
 
 const setup = async (key: string) => {
-  const workspace = createFileWorkspace();
+  const workspace = createTestFileWorkspace();
   const projectId = `ws-project-${key}`;
   const { projectAbsPath } = await workspace.scaffoldProject(`ws-user-${key}`, projectId);
   await workspace.scaffoldScene(projectAbsPath, sceneEntity(projectId));

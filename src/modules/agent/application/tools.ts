@@ -144,6 +144,16 @@ export const buildAgentTools = (deps: {
       'Get the scene size, fps, duration, neighboring items and mentioned assets as JSON.',
       async () => context,
     ),
+    tool(
+      'read_remotion_skill',
+      'Read an official Remotion skill Markdown file by path relative to .agents/skills.',
+      async (args) => {
+        const { path } = TOOL_SCHEMAS.read_remotion_skill.parse(args);
+        const content = await workspace.readRemotionSkillFile(projectAbsPath, path);
+        if (content === undefined) throw new Error(`Remotion skill file not found: ${path}`);
+        return content;
+      },
+    ),
     tool('typecheck_scene', 'Typecheck the scene sources; returns compiler errors.', async () => {
       return timed(`tsc --noEmit scenes/${slug}/src`, () =>
         typeChecker.checkScene(projectAbsPath, slug),

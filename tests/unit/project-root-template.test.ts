@@ -4,7 +4,8 @@ import {
   projectRootTsx,
   type RootCompositionScene,
 } from '@/modules/timeline/domain/root-templates';
-import { createFileWorkspace } from '@/modules/projects/infrastructure/file-workspace';
+import { AGENT_SYSTEM_PROMPT, buildAgentSystemPrompt } from '@/modules/agent/domain/agent';
+import { createTestFileWorkspace } from '../helpers/remotion-skills';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { SceneEntity } from '@/modules/scenes/domain/scene';
@@ -65,7 +66,7 @@ describe('project root template', () => {
 });
 
 describe('workspace scaffolds one Remotion project', () => {
-  const workspace = createFileWorkspace();
+  const workspace = createTestFileWorkspace();
 
   it('scaffolds a project that is itself a Remotion (+ three.js) project', async () => {
     const { projectAbsPath } = await workspace.scaffoldProject('user-root', 'project-root-1');
@@ -80,6 +81,20 @@ describe('workspace scaffolds one Remotion project', () => {
     expect(await fs.readFile(path.join(projectAbsPath, 'src', 'index.ts'), 'utf8')).toContain(
       'registerRoot',
     );
+    const skill = await fs.readFile(
+      path.join(projectAbsPath, '.agents', 'skills', 'remotion-markup', 'SKILL.md'),
+      'utf8',
+    );
+    expect(skill).toContain('name: remotion-markup');
+    expect(skill).toContain('version: test');
+    expect(buildAgentSystemPrompt(skill)).toContain(skill);
+    expect(AGENT_SYSTEM_PROMPT).toContain('MUST apply the official `remotion-markup` skill');
+    expect(
+      await workspace.readRemotionSkillFile(projectAbsPath, 'remotion-markup/sequencing.md'),
+    ).toContain('Test sequencing reference');
+    await expect(
+      workspace.readRemotionSkillFile(projectAbsPath, '../../package.json'),
+    ).rejects.toThrow();
     // Zero scenes: still a valid, loadable root.
     expect(await fs.readFile(path.join(projectAbsPath, 'src', 'Root.tsx'), 'utf8')).toContain(
       'RemotionRoot',

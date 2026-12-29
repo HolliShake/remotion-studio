@@ -4,7 +4,8 @@ import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { createDatabase, type StudioDatabase } from '@/server/db/db';
 import { scene as sceneTable, user } from '@/server/db/schema';
-import { createContainer, type StudioContainer } from '@/server/container';
+import { type StudioContainer } from '@/server/container';
+import { createTestContainer } from '../helpers/remotion-skills';
 import { runAgentGenerationJob } from '@/modules/agent/application/orchestrator';
 import { createSceneContextLoader } from '@/modules/agent/infrastructure/scene-context-loader';
 import { createTypeChecker } from '@/modules/agent/infrastructure/type-checker';
@@ -20,7 +21,7 @@ const actor: Actor = { userId: 'user-integration-1' };
 
 beforeAll(async () => {
   database = createDatabase(env.DATABASE_PATH);
-  container = createContainer(database.db);
+  container = createTestContainer(database.db);
   await database.db
     .insert(user)
     .values({

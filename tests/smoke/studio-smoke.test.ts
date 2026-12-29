@@ -16,7 +16,8 @@ import http from 'node:http';
 import { Runner } from 'liteque';
 import { createDatabase, type StudioDatabase } from '@/server/db/db';
 import { job, user } from '@/server/db/schema';
-import { createContainer, type StudioContainer } from '@/server/container';
+import { type StudioContainer } from '@/server/container';
+import { createTestContainer } from '../helpers/remotion-skills';
 import { createRunJob } from '../../worker/runner';
 import { createJobEventStore, type ProjectJobEventRow } from '@/server/jobs/events';
 import {
@@ -90,7 +91,7 @@ beforeAll(async () => {
   process.env.DATABASE_PATH = path.join(path.dirname(env.DATABASE_PATH), 'smoke.db');
   resetLitequeQueueForTests();
   database = createDatabase(process.env.DATABASE_PATH);
-  container = createContainer(database.db);
+  container = createTestContainer(database.db);
   await database.db
     .insert(user)
     .values({

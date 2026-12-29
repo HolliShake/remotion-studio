@@ -3,8 +3,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createDatabase, type StudioDatabase } from '@/server/db/db';
 import { user } from '@/server/db/schema';
-import { createContainer, type StudioContainer } from '@/server/container';
-import { createFileWorkspace } from '@/modules/projects/infrastructure/file-workspace';
+import { type StudioContainer } from '@/server/container';
+import { createTestContainer, createTestFileWorkspace } from '../helpers/remotion-skills';
 import { signPreviewToken, verifyPreviewToken } from '@/server/signed-url';
 import type { Actor } from '@/shared/types';
 import { ForbiddenError } from '@/shared/errors';
@@ -21,7 +21,7 @@ let itemId = '';
 
 beforeAll(async () => {
   database = createDatabase(env.DATABASE_PATH);
-  container = createContainer(database.db);
+  container = createTestContainer(database.db);
   await database.db
     .insert(user)
     .values({
@@ -150,7 +150,7 @@ describe('path traversal guards', () => {
   it('guards the workspace-level scaffolding APIs', async () => {
     // Creating a workspace directly through the file API is guarded by the
     // command layer; the FileWorkspace itself validates folder ownership on delete.
-    const workspace = createFileWorkspace();
+    const workspace = createTestFileWorkspace();
     await expect(
       workspace.deleteProject('user-other', 'project-other', projectAbsPath),
     ).rejects.toThrow(ForbiddenError);

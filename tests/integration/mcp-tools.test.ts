@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { createDatabase, type StudioDatabase } from '@/server/db/db';
 import { user } from '@/server/db/schema';
-import { createContainer } from '@/server/container';
+import { createTestContainer } from '../helpers/remotion-skills';
 import { createStudioMcpServer } from '@/modules/mcp/server/studio-mcp-server';
 
 /** Real bridge process → HTTP → real MCP server and database. */
@@ -16,7 +16,7 @@ const actors = { owner: { userId: 'mcp-owner' }, other: { userId: 'mcp-other' } 
 
 beforeAll(async () => {
   database = createDatabase(':memory:');
-  const container = createContainer(database.db);
+  const container = createTestContainer(database.db);
   for (const { userId } of Object.values(actors)) {
     await database.db.insert(user).values({
       id: userId,

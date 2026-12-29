@@ -6,7 +6,12 @@ import { ForbiddenError } from '@/shared/errors';
 import { env } from '@/env';
 import { logger } from '@/server/logger';
 import { resolveExistingInside, resolveInside } from '@/server/path-guard';
-import type { FileWorkspace, ScaffoldedProject, ScaffoldedScene } from '../application/ports';
+import type {
+  FileWorkspace,
+  RemotionSkillsInstaller,
+  ScaffoldedProject,
+  ScaffoldedScene,
+} from '../application/ports';
 import type { ProjectSceneView } from '../application/ports';
 import { projectIndexTs, projectRootTsx } from '@/modules/timeline/domain/root-templates';
 import type { SceneEntity } from '@/modules/scenes/domain/scene';
@@ -28,6 +33,7 @@ const PINNED = {
 
 const READABLE_EXTENSIONS = ['.ts', '.tsx', '.json'];
 const ITEM_WRITABLE_EXTENSIONS = ['.ts', '.tsx', '.json', '.css'];
+const REMOTION_MARKUP_SKILL_PATH = '.agents/skills/remotion-markup/SKILL.md';
 
 const projectRoot = (userId: string, projectId: string): string =>
   path.resolve(env.WORKSPACE_ROOT, userId, projectId);
@@ -41,12 +47,41 @@ const sceneSrc = (projectAbsPath: string, sceneSlug: string): string =>
 const itemFolder = (projectAbsPath: string, sceneSlug: string, itemId: string): string =>
   path.join(sceneSrc(projectAbsPath, sceneSlug), 'items', itemId);
 
-export const createFileWorkspace = (): FileWorkspace => {
+export const createFileWorkspace = (
+  installRemotionSkills: RemotionSkillsInstaller,
+): FileWorkspace => {
   const git = (cwd: string) =>
     simpleGit({
       baseDir: cwd,
       config: ['user.name=AI Remotion Studio', 'user.email=studio@localhost'],
     });
+
+  const readInstalledRemotionMarkupSkill = async (
+    projectAbsPath: string,
+  ): Promise<string | undefined> => {
+    try {
+      const file = await resolveExistingInside(projectAbsPath, REMOTION_MARKUP_SKILL_PATH);
+      const content = await fs.readFile(file, 'utf8');
+      return /^version:\s*\S+/m.test(content) ? content : undefined;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw error;
+    }
+  };
+
+  const ensureRemotionMarkupSkill = async (projectAbsPath: string): Promise<string> => {
+    const existing = await readInstalledRemotionMarkupSkill(projectAbsPath);
+    if (existing) return existing;
+
+    await installRemotionSkills(projectAbsPath);
+    const installed = await readInstalledRemotionMarkupSkill(projectAbsPath);
+    if (!installed) {
+      throw new Error(
+        'The official Remotion skill installer completed without creating remotion-markup/SKILL.md.',
+      );
+    }
+    return installed;
+  };
 
   return {
     async readMemoryFile(projectAbsPath): Promise<string | null> {
@@ -64,6 +99,27 @@ export const createFileWorkspace = (): FileWorkspace => {
     async writeMemoryFile(projectAbsPath, content): Promise<void> {
       const file = await resolveInside(projectAbsPath, 'memory.md');
       await fs.writeFile(file, content, 'utf8');
+    },
+
+    async loadRemotionMarkupSkill(projectAbsPath): Promise<string> {
+      return ensureRemotionMarkupSkill(projectAbsPath);
+    },
+
+    async readRemotionSkillFile(projectAbsPath, relativePath): Promise<string | undefined> {
+      if (path.extname(relativePath) !== '.md') {
+        throw new ForbiddenError('Only Markdown files from installed skills are readable.');
+      }
+      const skillsRoot = path.join(projectAbsPath, '.agents', 'skills');
+      try {
+        const file = await resolveExistingInside(skillsRoot, relativePath);
+        const stat = await fs.stat(file);
+        if (!stat.isFile()) return undefined;
+        return await fs.readFile(file, 'utf8');
+      } catch (error) {
+        if (error instanceof ForbiddenError) throw error;
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+        throw error;
+      }
     },
 
     async scaffoldProject(userId, projectId): Promise<ScaffoldedProject> {
@@ -126,6 +182,12 @@ export const createFileWorkspace = (): FileWorkspace => {
         'node_modules\nrenders/\n.preview/\n.stills/\n',
       );
       await fs.writeFile(path.join(projectAbsPath, 'assets', '.gitkeep'), '');
+      try {
+        await ensureRemotionMarkupSkill(projectAbsPath);
+      } catch (error) {
+        await fs.rm(projectAbsPath, { recursive: true, force: true });
+        throw error;
+      }
 
       // Scenes resolve remotion/react from the studio's one shared
       // node_modules; a scene never needs its own install.

@@ -1,7 +1,8 @@
 import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 import { createDatabase, type StudioDatabase } from '@/server/db/db';
 import { user } from '@/server/db/schema';
-import { createContainer, type StudioContainer } from '@/server/container';
+import { type StudioContainer } from '@/server/container';
+import { createTestContainer } from '../helpers/remotion-skills';
 import type { Actor } from '@/shared/types';
 import { NotFoundError } from '@/shared/errors';
 import { env } from '@/env';
@@ -14,7 +15,7 @@ const mallory: Actor = { userId: 'user-mallory' };
 
 beforeAll(async () => {
   database = createDatabase(env.DATABASE_PATH);
-  container = createContainer(database.db);
+  container = createTestContainer(database.db);
   for (const actor of [alice, mallory]) {
     await database.db
       .insert(user)

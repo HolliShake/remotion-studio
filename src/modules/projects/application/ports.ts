@@ -35,6 +35,8 @@ export interface ScaffoldedScene {
   slug: string;
 }
 
+export type RemotionSkillsInstaller = (projectAbsPath: string) => Promise<void>;
+
 /** One scene registered as a composition (view) in the project Root. */
 export interface ProjectSceneView {
   id: string;
@@ -66,6 +68,10 @@ export interface FileWorkspace {
   readMemoryFile(projectAbsPath: string): Promise<string | null>;
   /** Writes the project's agent memory. */
   writeMemoryFile(projectAbsPath: string, content: string): Promise<void>;
+  /** Loads the official Remotion markup skill, installing it if missing. */
+  loadRemotionMarkupSkill(projectAbsPath: string): Promise<string>;
+  /** Reads a Markdown file inside the project's installed agent skills. */
+  readRemotionSkillFile(projectAbsPath: string, relativePath: string): Promise<string | undefined>;
   /** Reads the project's agent memory (memory.md at the project root). */
   readMemoryFile(projectAbsPath: string): Promise<string | null>;
   /** Writes the project's agent memory. */

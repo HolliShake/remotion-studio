@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { createDatabase, type StudioDatabase } from '@/server/db/db';
 import { account, user } from '@/server/db/schema';
-import { createContainer, type StudioContainer } from '@/server/container';
+import { type StudioContainer } from '@/server/container';
+import { createTestContainer } from '../helpers/remotion-skills';
 import { createProjectRepository } from '@/modules/projects/infrastructure/project-repository';
 import { createSceneRepository } from '@/modules/scenes/infrastructure/scene-repository';
 import { createTrackRepository } from '@/modules/timeline/infrastructure/track-repository';
@@ -30,7 +31,7 @@ const fakeInspector = (login = 'octocat'): CopilotTokenInspector => ({
 
 beforeAll(async () => {
   database = createDatabase(process.env.DATABASE_PATH!);
-  container = createContainer(database.db);
+  container = createTestContainer(database.db);
   await database.db
     .insert(user)
     .values({
