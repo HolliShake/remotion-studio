@@ -312,6 +312,7 @@ const runNpm = (args) => {
 
 process.stdout.write(`Installing Remotion Studio under ${installDir}...\n`);
 runNpm(['ci', '--include=dev']);
+runNpm(['run', 'remotion:browser:ensure']);
 runNpm(['run', 'build']);
 
 const launcher = path.join(installDir, 'bin', 'remotionstudio.mjs');

@@ -8,6 +8,7 @@
   },
   "scripts": {
     "install": "node scripts/install-system.mjs",
+    "remotion:browser:ensure": "node scripts/ensure-remotion-browser.mjs",
     "dev": "next dev",
     "dev:worker": "tsx watch worker/index.ts",
     "build": "next build",
