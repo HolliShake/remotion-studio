@@ -44,7 +44,10 @@ import {
 } from '@/modules/ai-settings/domain/model-cost';
 import { createGithubAccountStore } from '@/modules/ai-settings/infrastructure/github-account-repository';
 import { createProviderConfigStore } from '@/modules/ai-settings/infrastructure/ai-settings-repositories';
-import { createTtsAudioGenerator } from '@/modules/assets/infrastructure/audio-generator';
+import {
+  createTtsAudioGenerator,
+  getTtsAudioCapability,
+} from '@/modules/assets/infrastructure/audio-generator';
 import { createAssetRepository } from '@/modules/assets/infrastructure/asset-repository';
 import {
   createAssetStore,
@@ -213,6 +216,7 @@ const quarantineBrokenItem = async (
  */
 export const createRunJob = (container: StudioContainer) => {
   const db = container.db;
+  const audioGeneration = getTtsAudioCapability();
 
   const dispatch = async (
     row: Job,
@@ -506,6 +510,7 @@ export const createRunJob = (container: StudioContainer) => {
           stillRenderer: createStillRenderer(),
           timeline: container.timeline,
           saveItemState: (item) => saveItemStateUnscoped(db, item),
+          audioGeneration,
           // Code authored over MCP is verified, not written: no model runs.
           createAgentRuntime:
             payload.author === 'mcp'
@@ -544,6 +549,7 @@ export const createRunJob = (container: StudioContainer) => {
           updateScene: container.commands.updateScene,
           createTrackItem: container.commands.createTrackItem,
           deleteTrackItem: container.commands.deleteTrackItem,
+          audioGeneration,
           resolveRuntime: async (userId: string) => {
             const providerStore = createProviderConfigStore(db, {
               encrypt: encryptToken,

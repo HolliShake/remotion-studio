@@ -6,6 +6,8 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { isDomainError } from '@/shared/errors';
 import type { Actor } from '@/shared/types';
 import type { StudioContainer } from '@/server/container';
+import type { AudioGenerationCapability } from '@/modules/assets/application/ports';
+import { getTtsAudioCapability } from '@/modules/assets/infrastructure/audio-generator';
 import {
   isSubstantiveItemBrief,
   ITEM_BRIEF_REJECTION,
@@ -96,7 +98,12 @@ const id = z.string().min(1);
 const frames = z.number().int().min(0);
 const duration = z.number().int().min(15);
 
-export const createStudioMcpServer = (container: StudioContainer, actor: Actor): McpServer => {
+export const createStudioMcpServer = (
+  container: StudioContainer,
+  actor: Actor,
+  configuredAudioGeneration?: AudioGenerationCapability,
+): McpServer => {
+  const audioGeneration = configuredAudioGeneration ?? getTtsAudioCapability();
   const server = new McpServer(
     { name: 'ai-remotion-studio', version: '2.0.0' },
     {
@@ -105,6 +112,7 @@ export const createStudioMcpServer = (container: StudioContainer, actor: Actor):
         'Everything long-running is a background job: queue it (generate_item, autopilot_project, render_scene, render_project), then call wait_for_job until it returns a terminal status (succeeded, failed, cancelled); get_job returns the job with its events (errors, typecheck diagnostics, progress).',
         'A finished video is fetched with get_render (metadata + download URL) or download_render (the MP4 as base64).',
         'Without a model key, clips are authored by YOU: write_item_code stores your React/Remotion component for a video prompt item and queues the verification job (typecheck, still render, compile, commit). Read the brief rules in the guide below and render_still to check your work.',
+        `TTS provider: ${audioGeneration.provider} (${audioGeneration.available ? 'available' : 'unavailable'}). Call audio_status to check it. When available, use generate_audio for spoken narration; TTS does not create music or sound effects.`,
         '',
         STUDIO_FULL_GUIDE,
       ].join('\n'),
@@ -121,6 +129,23 @@ export const createStudioMcpServer = (container: StudioContainer, actor: Actor):
   });
 
   // ── Projects ─────────────────────────────────────────────────────────────
+
+  tool(
+    server,
+    'audio_status',
+    'Reports the configured text-to-speech provider and whether audio generation is ready. TTS creates spoken narration, not music or sound effects.',
+    {},
+    async () => ({
+      available: audioGeneration.available,
+      provider: audioGeneration.provider,
+      type: 'text-to-speech',
+      setup: audioGeneration.available
+        ? null
+        : audioGeneration.provider.startsWith('qvac')
+          ? 'Run `npm run tts:models:download`, then restart the worker.'
+          : 'Configure AUDIO_TTS_BASE_URL, AUDIO_TTS_MODEL and AUDIO_TTS_API_KEY.',
+    }),
+  );
 
   tool(server, 'list_projects', 'Lists every project with scene counts.', {}, async () => ({
     projects: await q.listProjects(actor),
@@ -368,7 +393,7 @@ export const createStudioMcpServer = (container: StudioContainer, actor: Actor):
   tool(
     server,
     'create_track_item',
-    'Adds a clip to a scene\'s existing video or audio track (tracks are auto-created with every scene — there is no create_track). source "prompt" (default): the prompt must be a FULL creative brief, never a bare label like "Intro" — video items: subject, on-screen text verbatim, style, palette, motion beats; audio items: voice-over script verbatim or music description. source "asset": assetId (audio on audio tracks; image/video on video tracks). source "scene": refSceneId, plays another scene of the project as a clip (how the Final Cut is assembled). Without startFrame it is placed after the last item on that track. Generation is queued separately with generate_item.',
+    'Adds a clip to a scene\'s existing video or audio track (tracks are auto-created with every scene — there is no create_track). source "prompt" (default): the prompt must be a FULL creative brief, never a bare label like "Intro" — video items: subject, on-screen text verbatim, style, palette, motion beats; audio items: exact words to speak, with no directions or metadata. The configured TTS provider creates speech only, not music or sound effects. source "asset": assetId (audio on audio tracks; image/video on video tracks). source "scene": refSceneId, plays another scene of the project as a clip (how the Final Cut is assembled). Without startFrame it is placed after the last item on that track. Generation is queued separately with generate_item, or use generate_audio to create and queue narration in one call.',
     {
       sceneId: id,
       trackType: z.enum(['video', 'audio']),
@@ -396,8 +421,13 @@ export const createStudioMcpServer = (container: StudioContainer, actor: Actor):
           0,
         );
       }
-      const prompt = source === 'prompt' ? z.string().parse(args.prompt) : null;
-      if (prompt !== null && !isSubstantiveItemBrief(prompt)) {
+      const prompt =
+        source === 'prompt'
+          ? trackType === 'audio'
+            ? z.string().trim().min(1).parse(args.prompt)
+            : z.string().parse(args.prompt)
+          : null;
+      if (prompt !== null && trackType === 'video' && !isSubstantiveItemBrief(prompt)) {
         throw new Error(ITEM_BRIEF_REJECTION);
       }
       const { itemId } = unwrap(
@@ -419,6 +449,59 @@ export const createStudioMcpServer = (container: StudioContainer, actor: Actor):
         }),
       );
       return { itemId, trackId: track.id, startFrame };
+    },
+  );
+
+  tool(
+    server,
+    'generate_audio',
+    `Creates a prompt-based voice-over item on a scene's audio track and queues it with ${audioGeneration.provider}. Supply only the exact text to speak. Requires audio_status.available=true.`,
+    {
+      sceneId: id,
+      prompt: z
+        .string()
+        .trim()
+        .min(1)
+        .max(4000)
+        .describe('Exact words to speak; no directions or metadata.'),
+      startFrame: frames.optional(),
+      durationInFrames: duration.optional(),
+      volume: z.number().int().min(0).max(100).optional(),
+    },
+    async (args) => {
+      if (!audioGeneration.available) {
+        throw new Error(
+          `Text-to-speech is unavailable (${audioGeneration.provider}). Call audio_status for setup instructions.`,
+        );
+      }
+
+      const sceneId = id.parse(args.sceneId);
+      const timeline = await q.getSceneTimeline(actor, sceneId);
+      const track = timeline.tracks.find((candidate) => candidate.type === 'audio');
+      if (!track) throw new Error('The scene has no audio track.');
+      const startFrame =
+        frames.optional().parse(args.startFrame) ??
+        track.items.reduce(
+          (end, item) => Math.max(end, item.startFrame + item.durationInFrames),
+          0,
+        );
+      const { itemId } = unwrap(
+        await c.createTrackItem(actor, {
+          trackId: track.id,
+          source: 'prompt',
+          prompt: z.string().trim().min(1).max(4000).parse(args.prompt),
+          startFrame,
+          durationInFrames: duration.optional().parse(args.durationInFrames) ?? 90,
+          ...(args.volume != null ? { volume: z.number().int().parse(args.volume) } : {}),
+        }),
+      );
+      const queued = await c.queueGenerateItem(actor, { itemId });
+      if (queued.isErr()) {
+        throw new Error(
+          `Audio item ${itemId} was created, but its TTS job could not be queued: ${queued.error.message}`,
+        );
+      }
+      return { itemId, jobId: queued.value.jobId, trackId: track.id, startFrame };
     },
   );
 
@@ -715,7 +798,7 @@ export const createStudioMcpServer = (container: StudioContainer, actor: Actor):
   tool(
     server,
     'generate_item',
-    'Queues the writing-agent job for a prompt item (or the TTS job for an audio-asset item). With author="mcp" the component must already be on disk (write_item_code with generate=false) and is only verified.',
+    'Queues the writing-agent job for a video prompt item or the TTS job for an audio prompt item. Use generate_audio to create and queue a voice-over in one call. With author="mcp" the component must already be on disk (write_item_code with generate=false) and is only verified.',
     { itemId: id, author: z.enum(['model', 'mcp']).optional() },
     async (args) => {
       const { jobId } = unwrap(

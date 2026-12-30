@@ -35,7 +35,7 @@ Tables and what each is for:
   - source "prompt": the prompt is the creative brief; generation writes
     the clip. Video-track prompt items are built by the writing agent
     (React code); audio-track prompt items by the audio generator (the
-    prompt is the voice-over script / audio description).
+    prompt is the exact spoken narration text).
   - source "asset": an uploaded or generated file (audio, image, video,
     font) attached by assetId.
   - source "scene": a reference clip that plays another whole scene
@@ -63,7 +63,8 @@ export const STUDIO_AGENTS_GUIDE = `## The three agents
 2. The autopilot planner: reads the project prompt + memory.md and returns
    ONE JSON plan (scenes with items). The studio — not the model — then
    deterministically creates the scenes, the prompt items on their tracks,
-   queues a generation job per item and assembles the Final Cut.
+   queues a generation job per item and assembles the Final Cut. Audio items
+   are narration only and are planned only when TTS is available.
 3. The built-in MCP server: exposes the studio to external agents over a
    Bearer token. Tools (there are no others — do not invent any):
    list_projects, get_project, create_project, update_project,
@@ -76,13 +77,16 @@ export const STUDIO_AGENTS_GUIDE = `## The three agents
    delete_item, update_track, list_effects,
    upload_asset, list_assets, delete_asset,
    write_item_code, render_still, get_still,
-   generate_item, autopilot_project, assemble_final_cut,
+   audio_status, generate_audio, generate_item, autopilot_project, assemble_final_cut,
    get_job, wait_for_job, list_jobs, cancel_job, recover_jobs,
    render_scene, render_project, get_render, download_render.
    Typical flows:
    - autopilot: create_project(prompt) -> autopilot_project -> wait_for_job.
    - manual with the writing agent: create_scene -> create_track_item (full
      brief!) -> generate_item -> wait_for_job -> update_item_prompt to iterate.
+   - voice-over: audio_status -> generate_audio (exact spoken words only) ->
+     wait_for_job. The configured TTS provider does not generate music or
+     sound effects.
    - manual, authored by the MCP client (no model key needed): create_scene ->
      create_track_item (full brief) -> write_item_code (the component) ->
      wait_for_job (typecheck + still) -> render_still + get_still to look at it.
@@ -96,17 +100,18 @@ export const STUDIO_AGENTS_GUIDE = `## The three agents
 
 // ── The brief standard: the anti-"label-only item" rule ─────────────────────
 
-export const ITEM_BRIEF_GUIDE = `## Track-item prompts are creative briefs, never labels
+export const ITEM_BRIEF_GUIDE = `## Track-item prompts
 
-A prompt item's prompt is the ONLY thing its generation agent will ever
-know. A bare label like "Intro", "Music", "Title card" or "Logo" produces
-an empty, generic clip. Every item prompt must be a complete brief a
-designer could build from without asking a single question:
+A video prompt is the ONLY thing its generation agent will ever know. A
+bare label like "Intro", "Title card" or "Logo" produces an empty, generic
+clip. Every video prompt must be a complete brief a designer could build
+from without asking a single question:
 - video items: what is on screen (subject + any on-screen text verbatim),
   style/palette, typography feel, motion beats with rough timing, and how
   the clip enters and exits.
-- audio items: the voice-over script verbatim (or the music/sound
-  description: mood, instruments, pacing, when it swells or fades).
+- audio items: exact narration text only. TTS speaks the prompt verbatim;
+  it does not create music or sound effects, so never include directions or
+  metadata in an audio prompt. A short script is valid as-is.
 Bad: "Intro" | Good: "Dark studio, thin magenta wireframe outline of the
 word PULSE draws itself over 2s, cyan glow trails the pen, snaps to solid
 white with a spring at 3s, settles centered with soft bloom."`;
@@ -124,7 +129,7 @@ export const isSubstantiveItemBrief = (prompt: string): boolean => {
 };
 
 /** The shared, actionable rejection message for label-only prompts. */
-export const ITEM_BRIEF_REJECTION = `The prompt is a bare label, not a creative brief. Describe what the clip shows or plays: subject, on-screen text or voice-over script verbatim, style, palette, and motion — at least ${MIN_ITEM_BRIEF_WORDS} words.`;
+export const ITEM_BRIEF_REJECTION = `The prompt is a bare label, not a creative brief. Describe what the video shows: subject, on-screen text, style, palette, and motion — at least ${MIN_ITEM_BRIEF_WORDS} words.`;
 
 /** All guide blocks joined — embedded whole into system prompts. */
 export const STUDIO_FULL_GUIDE = [

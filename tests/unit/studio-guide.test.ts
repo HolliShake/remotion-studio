@@ -66,6 +66,8 @@ describe('the studio guide: shared app knowledge for every system prompt', () =>
       'create_scene',
       'create_track_item',
       'update_item_prompt',
+      'audio_status',
+      'generate_audio',
       'generate_item',
       'autopilot_project',
       'get_job',
@@ -98,7 +100,7 @@ describe('the studio guide: shared app knowledge for every system prompt', () =>
     // The full guide (data model + agents/MCP + brief standard) is one block.
     expect(STUDIO_FULL_GUIDE).toContain(STUDIO_DATA_MODEL_GUIDE);
     expect(STUDIO_FULL_GUIDE).toContain(STUDIO_AGENTS_GUIDE);
-    expect(STUDIO_FULL_GUIDE).toContain('never labels');
+    expect(STUDIO_FULL_GUIDE).toContain('exact narration text only');
   });
 
   it('keeps the plan validator and the guide in lockstep', () => {

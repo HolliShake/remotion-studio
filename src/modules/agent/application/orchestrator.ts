@@ -14,6 +14,7 @@ import type {
 import { buildAgentTools, buildUserPrompt } from '@/modules/agent/application/tools';
 import type { FileWorkspace } from '@/modules/projects/application/ports';
 import type { TimelineService } from '@/modules/timeline/application/ports';
+import type { AudioGenerationCapability } from '@/modules/assets/application/ports';
 import { TrackItem } from '@/modules/timeline/domain/track-item';
 import { JobCancelledError } from '@/server/jobs/cancelled';
 import { env } from '@/env';
@@ -39,6 +40,7 @@ export interface OrchestratorDeps {
   saveItemState: (item: TrackItem['snapshot']) => Promise<void>;
   /** Creates the runtime for the project owner (their Copilot connection). */
   createAgentRuntime: (userId: string) => AgentRuntime | Promise<AgentRuntime>;
+  audioGeneration?: AudioGenerationCapability;
 }
 
 const assertNotCancelled = async (ctx: GenerationJobContext): Promise<void> => {
@@ -84,7 +86,10 @@ export const runAgentGenerationJob =
     const remotionMarkupSkill = await deps.workspace.loadRemotionMarkupSkill(
       context.projectAbsPath,
     );
-    const systemPrompt = buildAgentSystemPrompt(remotionMarkupSkill);
+    const systemPrompt = buildAgentSystemPrompt(
+      remotionMarkupSkill,
+      deps.audioGeneration ?? { available: false, provider: 'not configured' },
+    );
     const runtime = await deps.createAgentRuntime(context.userId);
     await ctx.emit({ type: 'status', status: 'running', runtime: runtime.name });
     // A runtime that cannot revise its own output (MCP-authored code) gets

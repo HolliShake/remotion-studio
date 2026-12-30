@@ -88,6 +88,12 @@ describe('workspace scaffolds one Remotion project', () => {
     expect(skill).toContain('name: remotion-markup');
     expect(skill).toContain('version: test');
     expect(buildAgentSystemPrompt(skill)).toContain(skill);
+    const audioAwarePrompt = buildAgentSystemPrompt(skill, {
+      available: true,
+      provider: 'qvac-chatterbox-turbo (local)',
+    });
+    expect(audioAwarePrompt).toContain('Provider: qvac-chatterbox-turbo (local)');
+    expect(audioAwarePrompt).toContain('Available: yes');
     expect(AGENT_SYSTEM_PROMPT).toContain('MUST apply the official `remotion-markup` skill');
     expect(
       await workspace.readRemotionSkillFile(projectAbsPath, 'remotion-markup/sequencing.md'),

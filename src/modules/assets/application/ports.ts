@@ -76,3 +76,8 @@ export interface AudioGenerator {
     durationMs: number;
   }>;
 }
+
+export interface AudioGenerationCapability {
+  available: boolean;
+  provider: string;
+}

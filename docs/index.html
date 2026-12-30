@@ -1171,9 +1171,9 @@ QVAC_TTS_USE_GPU=false
             project's audio mixer hook so clip output follows the track fader and mute/solo state.
           </p>
           <p>
-            Audio uploads display waveforms in the timeline. Prompt-driven speech generation
-            requires the optional TTS endpoint described in
-            <a href="#configuration">Configuration</a>.
+            Audio uploads display waveforms in the timeline. Prompt-driven voice-over uses the
+            configured OpenAI-compatible or local QVAC TTS provider; the prompt is spoken verbatim,
+            so use exact narration text only. TTS does not create music or sound effects.
           </p>
         </section>
 
@@ -1208,7 +1208,8 @@ QVAC_TTS_USE_GPU=false
           <h2>Connect and use an MCP client</h2>
           <p>
             The built-in MCP endpoint exposes project, scene, timeline, asset, generation, job, and
-            rendering tools over stateless Streamable HTTP.
+            rendering tools, including TTS status and voice-over generation, over stateless
+            Streamable HTTP.
           </p>
           <h3>1. Create or copy your MCP token</h3>
           <ol class="steps">
@@ -1324,6 +1325,11 @@ QVAC_TTS_USE_GPU=false
               <code>create_project</code> → <code>autopilot_project</code> →
               <code>wait_for_job</code> → <code>render_project</code> → <code>wait_for_job</code> →
               <code>get_render</code> or <code>download_render</code>.
+            </li>
+            <li>
+              <strong>Voice-over:</strong>
+              <code>audio_status</code> → if available, <code>generate_audio</code> with the exact
+              words to speak → <code>wait_for_job</code>. The TTS provider creates speech only.
             </li>
             <li>
               <strong>Inspect existing work:</strong>

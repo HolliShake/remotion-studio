@@ -1,6 +1,6 @@
 import { statSync } from 'node:fs';
 import path from 'node:path';
-import type { AudioGenerator } from '../application/ports';
+import type { AudioGenerationCapability, AudioGenerator } from '../application/ports';
 import { env } from '@/env';
 import { logger } from '@/server/logger';
 import { stopQvacTtsHelper, synthesizeWithQvac, type QvacTtsOptions } from './qvac-tts-client';
@@ -32,6 +32,16 @@ export const isTtsAudioConfigured = (settings: TtsAudioSettings = env): boolean 
     settings.AUDIO_TTS_BASE_URL && settings.AUDIO_TTS_API_KEY && settings.AUDIO_TTS_MODEL,
   );
 };
+
+export const getTtsAudioCapability = (
+  settings: TtsAudioSettings = env,
+): AudioGenerationCapability => ({
+  available: isTtsAudioConfigured(settings),
+  provider:
+    settings.AUDIO_TTS_PROVIDER === 'qvac-ggml'
+      ? 'qvac-chatterbox-turbo (local)'
+      : 'openai-compatible-tts',
+});
 
 const qvacOptions = (settings: TtsAudioSettings): QvacTtsOptions => ({
   modelDir: settings.QVAC_TTS_MODEL_DIR,

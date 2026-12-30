@@ -228,6 +228,7 @@ describe('project autopilot', () => {
       updateScene: container.commands.updateScene,
       createTrackItem: container.commands.createTrackItem,
       deleteTrackItem: container.commands.deleteTrackItem,
+      audioGeneration: { available: true, provider: 'test-local-tts' },
       resolveRuntime: async () => planRuntime({ ...validPlan }),
     });
     const result = await autopilot.execute(
@@ -265,8 +266,8 @@ describe('project autopilot', () => {
 
     // Generation jobs are queued for every prompt item.
     const jobs = await container.queries.listJobs(actor, projectId, 50);
-    const agentJobs = jobs.filter((j) => j.kind === 'agent');
-    expect(agentJobs.length).toBe(3);
+    expect(jobs.filter((j) => j.kind === 'agent')).toHaveLength(2);
+    expect(jobs.filter((j) => j.kind === 'audio')).toHaveLength(1);
 
     // memory.md keeps the agent's notes for the next run.
     const project = await container.queries.getProject(actor, projectId);
@@ -300,6 +301,26 @@ describe('project autopilot', () => {
       ],
     };
     expect(() => parsePlan(JSON.stringify(labelOnly))).toThrow(/bare label/);
+    expect(
+      parsePlan(
+        JSON.stringify({
+          ...labelOnly,
+          scenes: [
+            {
+              ...labelOnly.scenes[0]!,
+              items: [
+                {
+                  trackType: 'audio',
+                  prompt: 'Hi.',
+                  startFrame: 0,
+                  durationInFrames: 150,
+                },
+              ],
+            },
+          ],
+        }),
+      ).scenes[0]!.items[0]!.prompt,
+    ).toBe('Hi.');
     expect(() =>
       parsePlan(
         JSON.stringify({
@@ -310,7 +331,7 @@ describe('project autopilot', () => {
               items: [
                 {
                   trackType: 'audio',
-                  prompt: 'Music',
+                  prompt: ' ',
                   startFrame: 0,
                   durationInFrames: 150,
                 },
@@ -319,7 +340,7 @@ describe('project autopilot', () => {
           ],
         }),
       ),
-    ).toThrow(/bare label/);
+    ).toThrow();
   });
 });
 
@@ -339,8 +360,7 @@ const validPlan = {
         },
         {
           trackType: 'audio',
-          prompt:
-            'Rising synth bed with a low sub pulse, arpeggios brighten toward the drop, sidechained under the voice.',
+          prompt: 'The future starts now.',
           startFrame: 0,
           durationInFrames: 150,
         },

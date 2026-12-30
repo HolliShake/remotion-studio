@@ -75,6 +75,7 @@ You MUST apply the official \`remotion-markup\` skill. The runtime loads the pro
 - If your item produces sound (\`<Audio>\`, \`<OffthreadVideo>\` with sound), import \`useTrackVolume\` from \`'../../audio'\` and apply it: \`<Audio src={...} volume={useTrackVolume(0.8)} />\`.
 - That hook reads the audio mixer (the track's fader, mute and solo), so the studio can control your item's sound. Never hardcode a volume above 1.
 - Fade sound in/out over ~0.3s; never start audio at full blast.
+- Voice-over is generated as a separate audio-track item by the configured studio TTS provider. This agent authors video-item code only; never synthesize speech in React code or make network requests.
 
 ## Process
 - Explore the scene with list_files/read_file/search_files when helpful; read the context (\`get_scene_context\`) to see neighbors and assets you should visually match.
@@ -82,5 +83,11 @@ You MUST apply the official \`remotion-markup\` skill. The runtime loads the pro
 - Always finish by calling typecheck_scene; fix every error you introduced.
 - \`render_still\` at the start, middle and end of the clip to visually verify your work; if it looks empty, unbalanced or off-brief, fix it before finishing.`;
 
-export const buildAgentSystemPrompt = (remotionMarkupSkill: string): string =>
-  `${AGENT_SYSTEM_PROMPT}\n\n## Official Remotion Skill: remotion-markup\n${remotionMarkupSkill}`;
+export const buildAgentSystemPrompt = (
+  remotionMarkupSkill: string,
+  audioCapability: { available: boolean; provider: string } = {
+    available: false,
+    provider: 'not configured',
+  },
+): string =>
+  `${AGENT_SYSTEM_PROMPT}\n\n## Studio TTS capability\nProvider: ${audioCapability.provider}\nAvailable: ${audioCapability.available ? 'yes' : 'no'}\nVoice-over is created separately on an audio track; this agent only authors the current video item.\n\n## Official Remotion Skill: remotion-markup\n${remotionMarkupSkill}`;

@@ -2,21 +2,25 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import http from 'node:http';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { createDatabase, type StudioDatabase } from '@/server/db/db';
 import { user } from '@/server/db/schema';
 import { createTestContainer } from '../helpers/remotion-skills';
 import { createStudioMcpServer } from '@/modules/mcp/server/studio-mcp-server';
+import type { StudioContainer } from '@/server/container';
 
 /** Real bridge process → HTTP → real MCP server and database. */
 let database: StudioDatabase;
+let container: StudioContainer;
 let server: http.Server;
 let url = '';
 const actors = { owner: { userId: 'mcp-owner' }, other: { userId: 'mcp-other' } };
 
 beforeAll(async () => {
   database = createDatabase(':memory:');
-  const container = createTestContainer(database.db);
+  container = createTestContainer(database.db);
   for (const { userId } of Object.values(actors)) {
     await database.db.insert(user).values({
       id: userId,
@@ -147,4 +151,69 @@ describe('MCP tools over the stdio bridge', () => {
     expect(waited).toMatchObject({ done: true, job: { status: 'cancelled' } });
     expect((await call('owner', 'delete_item', { itemId, confirm: true })).isError).toBe(false);
   }, 90_000);
+
+  it('creates voice-over audio through the configured TTS provider', async () => {
+    const mcp = createStudioMcpServer(container, actors.owner, {
+      available: true,
+      provider: 'test-local-tts',
+    });
+    const client = new Client({ name: 'audio-test-client', version: '1.0.0' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await mcp.connect(serverTransport);
+    await client.connect(clientTransport);
+
+    const status = await client.callTool({ name: 'audio_status', arguments: {} });
+    expect(JSON.parse((status.content as { text: string }[])[0]!.text)).toMatchObject({
+      available: true,
+      provider: 'test-local-tts',
+      type: 'text-to-speech',
+    });
+
+    const project = await container.commands.createProject(actors.owner, { name: 'Audio MCP' });
+    expect(project.isOk()).toBe(true);
+    if (project.isErr()) return;
+    const scene = await container.commands.createScene(actors.owner, {
+      projectId: project.value.id,
+      title: 'Narration',
+    });
+    expect(scene.isOk()).toBe(true);
+    if (scene.isErr()) return;
+
+    const generated = await client.callTool({
+      name: 'generate_audio',
+      arguments: { sceneId: scene.value.id, prompt: 'The future starts now.' },
+    });
+    expect(generated.isError).toBeFalsy();
+    const { jobId } = JSON.parse((generated.content as { text: string }[])[0]!.text) as {
+      jobId: string;
+    };
+    expect((await container.queries.getJob(actors.owner, jobId)).kind).toBe('audio');
+    await client.close();
+  });
+
+  it('reports unavailable TTS and refuses audio generation', async () => {
+    const mcp = createStudioMcpServer(container, actors.owner, {
+      available: false,
+      provider: 'test-local-tts',
+    });
+    const client = new Client({ name: 'audio-unavailable-test-client', version: '1.0.0' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await mcp.connect(serverTransport);
+    await client.connect(clientTransport);
+
+    const status = await client.callTool({ name: 'audio_status', arguments: {} });
+    expect(JSON.parse((status.content as { text: string }[])[0]!.text)).toMatchObject({
+      available: false,
+      provider: 'test-local-tts',
+    });
+    const generated = await client.callTool({
+      name: 'generate_audio',
+      arguments: { sceneId: 'missing-scene', prompt: 'The future starts now.' },
+    });
+    expect(generated.isError).toBe(true);
+    expect((generated.content as { text: string }[])[0]!.text).toContain(
+      'Text-to-speech is unavailable',
+    );
+    await client.close();
+  });
 });

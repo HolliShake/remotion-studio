@@ -12,6 +12,7 @@ import type { CreateTrackItemCommand } from '@/modules/timeline/application/comm
 import type { SceneRepository } from '@/modules/scenes/application/ports';
 import { getSceneTimeline, type TimelineQueriesDeps } from '@/modules/timeline/application/queries';
 import type { TrackRepository } from '@/modules/timeline/application/ports';
+import type { AudioGenerationCapability } from '@/modules/assets/application/ports';
 import { MAX_DURATION_FRAMES } from '@/modules/scenes/domain/scene';
 import {
   isSubstantiveItemBrief,
@@ -38,19 +39,23 @@ const PlanSchema = z.object({
         durationInFrames: z.number().int().min(30).max(6000),
         items: z
           .array(
-            z.object({
-              trackType: z.enum(['video', 'audio']),
-              /** A full creative brief — bare labels are rejected. */
-              prompt: z
-                .string()
-                .min(1)
-                .max(2000)
-                .refine(isSubstantiveItemBrief, {
-                  message: `item prompt is a bare label, not a brief — ${ITEM_BRIEF_REJECTION}`,
-                }),
-              startFrame: z.number().int().min(0),
-              durationInFrames: z.number().int().min(15).max(9000),
-            }),
+            z
+              .object({
+                trackType: z.enum(['video', 'audio']),
+                /** Video briefs must be descriptive; audio prompts are spoken verbatim. */
+                prompt: z.string().trim().min(1).max(2000),
+                startFrame: z.number().int().min(0),
+                durationInFrames: z.number().int().min(15).max(9000),
+              })
+              .superRefine((item, ctx) => {
+                if (item.trackType === 'video' && !isSubstantiveItemBrief(item.prompt)) {
+                  ctx.addIssue({
+                    code: 'custom',
+                    path: ['prompt'],
+                    message: `item prompt is a bare label, not a brief — ${ITEM_BRIEF_REJECTION}`,
+                  });
+                }
+              }),
           )
           .max(AUTOPILOT_MAX_ITEMS_PER_SCENE),
       }),
@@ -81,6 +86,7 @@ export type AutopilotDeps = {
   ) => Promise<CommandResult<{ itemId: string }>>;
   /** Resolves the owner's agent runtime (Copilot or custom provider). */
   resolveRuntime: (userId: string) => Promise<AgentRuntime>;
+  audioGeneration?: AudioGenerationCapability;
 };
 
 export const queueProjectAutopilot =
@@ -107,11 +113,16 @@ const buildPlanningPrompt = (input: {
   projectPrompt: string;
   memory: string | null;
   existingScenes: { title: string; description: string | null }[];
+  audioGeneration: AudioGenerationCapability;
 }): string =>
   [
     'You are the planning agent of a Remotion video studio.',
     'Plan the ENTIRE project from the user prompt below: every scene and every track item of both tracks.',
     'Think like a showrunner: a coherent narrative arc (opening hook → body beats → closing), one visual style (palette, typography, motion rhythm) shared by every scene.',
+    `Audio/TTS provider: ${input.audioGeneration.provider}. Availability: ${input.audioGeneration.available ? 'enabled' : 'disabled'}.`,
+    input.audioGeneration.available
+      ? 'This provider generates spoken text only (not music or sound effects). When the brief calls for voice-over, put only the exact words to be spoken in an audio item prompt; do not include directions or metadata because the prompt is spoken verbatim.'
+      : 'Audio generation is unavailable. Do not include audio items in the plan.',
     '',
     STUDIO_FULL_GUIDE,
     '',
@@ -144,13 +155,16 @@ const buildPlanningPrompt = (input: {
                 startFrame: 0,
                 durationInFrames: 150,
               },
-              {
-                trackType: 'audio',
-                prompt:
-                  'Voice-over script verbatim, or music description: mood, instruments, pacing, swells and fades with timing.',
-                startFrame: 0,
-                durationInFrames: 150,
-              },
+              ...(input.audioGeneration.available
+                ? [
+                    {
+                      trackType: 'audio',
+                      prompt: 'The story begins here.',
+                      startFrame: 0,
+                      durationInFrames: 150,
+                    },
+                  ]
+                : []),
             ],
           },
         ],
@@ -163,8 +177,8 @@ const buildPlanningPrompt = (input: {
     'Rules:',
     `1. At most ${AUTOPILOT_MAX_SCENES} scenes and ${AUTOPILOT_MAX_ITEMS_PER_SCENE} items per scene.`,
     '2. Every scene MUST have video items that tile its full duration: start at frame 0, back to back, ending exactly at the scene duration — no gaps, no overlaps.',
-    '3. Every scene SHOULD also have audio items on the audio track (voice-over and/or music) — a silent scene needs a reason.',
-    '4. Video and audio items may describe different lengths; audio may run under the whole scene while the video cuts between clips.',
+    '3. Add audio-track items only when audio generation is available and the project calls for voice-over; do not add background-music or sound-effect prompts to a TTS provider.',
+    '4. Audio item prompts must contain only the exact spoken script. Video and audio items may describe different lengths; voice-over may run under a scene while the video cuts between clips.',
     '5. Durations are in frames at 30 fps (300 frames = 10 seconds). Keep scenes between 90 and 1800 frames.',
     '6. Do NOT plan a final/summary scene — the studio assembles the final renderable output automatically from your scenes.',
     '7. Do NOT plan tracks — every scene already has exactly one video and one audio track; your items are placed on them by trackType.',
@@ -326,6 +340,7 @@ export const runProjectAutopilot = (deps: AutopilotDeps) => {
     const prompt = buildPlanningPrompt({
       projectPrompt: project.prompt ?? '',
       memory,
+      audioGeneration: deps.audioGeneration ?? { available: false, provider: 'not configured' },
       // The final-cut scene is assembly, not creative content: never show it
       // to the planner as something that already exists.
       existingScenes: existing
@@ -358,6 +373,18 @@ export const runProjectAutopilot = (deps: AutopilotDeps) => {
       message: `Plan ready: ${plan.scenes.length} scene(s), ${plan.scenes.reduce((n, s) => n + s.items.length, 0)} item(s).`,
     });
 
+    const audioAvailable = deps.audioGeneration?.available ?? false;
+    const plannedAudioItems = plan.scenes.reduce(
+      (count, scene) => count + scene.items.filter((item) => item.trackType === 'audio').length,
+      0,
+    );
+    if (!audioAvailable && plannedAudioItems > 0) {
+      emit({
+        type: 'autopilot-status',
+        message: `Skipped ${plannedAudioItems} planned audio item(s): no TTS provider is configured.`,
+      });
+    }
+
     // Execute the plan deterministically: scene, tracks, items, jobs.
     // Failsafe: one scene failing must never abort the rest — every scene
     // gets its own try/catch and the run always finishes with a summary.
@@ -386,6 +413,7 @@ export const runProjectAutopilot = (deps: AutopilotDeps) => {
           scenes: deps.scenes,
         })(actor, sceneId);
         for (const itemPlan of scenePlan.items) {
+          if (itemPlan.trackType === 'audio' && !audioAvailable) continue;
           const track = timeline.tracks.find((t) => t.type === itemPlan.trackType);
           if (!track) continue;
           const item = await deps.createTrackItem(actor, {
@@ -398,7 +426,7 @@ export const runProjectAutopilot = (deps: AutopilotDeps) => {
           if (item.isErr()) continue; // overlap or cap: skip, keep the rest
           const { jobId } = await deps.queue.enqueue({
             projectId,
-            kind: 'agent',
+            kind: itemPlan.trackType === 'audio' ? 'audio' : 'agent',
             payload: { itemId: item.value.itemId },
           });
           queuedJobIds.push(jobId);
