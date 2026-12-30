@@ -33,7 +33,7 @@ export const runAudioGenerationJob =
     }
     if (!deps.audioGenerator.configured) {
       throw new Error(
-        'No audio provider is configured. Set AUDIO_TTS_BASE_URL, AUDIO_TTS_MODEL and AUDIO_TTS_API_KEY to enable audio generation.',
+        'No audio provider is configured. For OpenAI-compatible TTS set AUDIO_TTS_BASE_URL, AUDIO_TTS_MODEL and AUDIO_TTS_API_KEY; for local Chatterbox Turbo set AUDIO_TTS_PROVIDER=qvac-ggml and run `npm run tts:models:download`.',
       );
     }
     await ctx.emit({ type: 'status', status: 'running', runtime: deps.audioGenerator.name });

@@ -7,6 +7,7 @@ import type { CommandResult } from '@/shared/result';
 import type { StudioContainer } from '@/server/container';
 import { EFFECT_CATALOG } from '@/modules/effects/domain/effects-catalog';
 import { findRenderBlockers, type PreflightScene } from '@/modules/render/application/preflight';
+import { isTtsAudioConfigured } from '@/modules/assets/infrastructure/audio-generator';
 import { env } from '@/env';
 import { defineTool } from './tool-kit';
 
@@ -53,7 +54,7 @@ export const registerStudioTools = (
       const projects = await q.listProjects(actor);
       return {
         features: {
-          audioGeneration: Boolean(env.AUDIO_TTS_BASE_URL && env.AUDIO_TTS_API_KEY),
+          audioGeneration: isTtsAudioConfigured(),
           draftExportAllowed: env.RENDER_ALLOW_DRAFT,
           maxUploadMb: env.MAX_UPLOAD_MB,
         },

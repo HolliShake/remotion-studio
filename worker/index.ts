@@ -12,6 +12,7 @@ import { project, scene } from '@/server/db/schema';
 import { eq } from 'drizzle-orm';
 import { createRunJob } from './runner';
 import { recoverJobs } from '@/server/jobs/recovery';
+import { stopTtsAudioGenerator } from '@/modules/assets/infrastructure/audio-generator';
 
 /**
  * The worker process: runs the liteque jobs (agent, audio, preview, render)
@@ -97,8 +98,17 @@ const bootstrap = async (): Promise<void> => {
     'worker starting',
   );
 
-  const runnerDone = runner.run().catch((error: unknown) => {
+  const stopLocalTts = async (): Promise<void> => {
+    try {
+      await stopTtsAudioGenerator();
+    } catch (error) {
+      logger.error({ error }, 'could not stop local TTS helper');
+    }
+  };
+
+  const runnerDone = runner.run().catch(async (error: unknown) => {
     logger.error({ error }, 'worker crashed');
+    await stopLocalTts();
     process.exit(1);
   });
 
@@ -113,11 +123,12 @@ const bootstrap = async (): Promise<void> => {
     runner.stop();
     const forceExit = setTimeout(() => {
       logger.warn('worker stop timed out; exiting anyway');
-      process.exit(0);
+      void stopLocalTts().finally(() => process.exit(0));
     }, 15_000);
     forceExit.unref();
-    void runnerDone.finally(() => {
+    void runnerDone.finally(async () => {
       clearTimeout(forceExit);
+      await stopLocalTts();
       process.exit(0);
     });
   };

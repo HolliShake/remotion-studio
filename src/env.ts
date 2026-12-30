@@ -24,10 +24,18 @@ export const env = createEnv({
     COPILOT_SIM_MODEL: z.string().optional(),
     ANTHROPIC_API_KEY: z.string().optional(),
     ANTHROPIC_MODEL: z.string().default('claude-sonnet-4-20250514'),
+    AUDIO_TTS_PROVIDER: z.enum(['openai-compatible', 'qvac-ggml']).default('openai-compatible'),
     AUDIO_TTS_BASE_URL: z.string().optional(),
     AUDIO_TTS_API_KEY: z.string().optional(),
     AUDIO_TTS_MODEL: z.string().default('gpt-4o-mini-tts'),
     AUDIO_TTS_VOICE: z.string().default('alloy'),
+    QVAC_TTS_MODEL_DIR: z.string().default('./data/tts-models/chatterbox'),
+    QVAC_TTS_REFERENCE_AUDIO: z.string().optional(),
+    QVAC_TTS_LANGUAGE: z.string().default('en'),
+    QVAC_TTS_USE_GPU: z
+      .string()
+      .default('false')
+      .transform((value) => value.trim().toLowerCase() === 'true' || value.trim() === '1'),
     MAX_UPLOAD_MB: z.coerce.number().int().positive().default(100),
     // A job that fails (or crashes the worker) this many times is quarantined
     // as a poison pill instead of being retried, so the queue always drains.
@@ -63,10 +71,15 @@ export const env = createEnv({
     COPILOT_SIM_MODEL: process.env.COPILOT_SIM_MODEL,
     ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
     ANTHROPIC_MODEL: process.env.ANTHROPIC_MODEL,
+    AUDIO_TTS_PROVIDER: process.env.AUDIO_TTS_PROVIDER,
     AUDIO_TTS_BASE_URL: process.env.AUDIO_TTS_BASE_URL,
     AUDIO_TTS_API_KEY: process.env.AUDIO_TTS_API_KEY,
     AUDIO_TTS_MODEL: process.env.AUDIO_TTS_MODEL,
     AUDIO_TTS_VOICE: process.env.AUDIO_TTS_VOICE,
+    QVAC_TTS_MODEL_DIR: process.env.QVAC_TTS_MODEL_DIR,
+    QVAC_TTS_REFERENCE_AUDIO: process.env.QVAC_TTS_REFERENCE_AUDIO,
+    QVAC_TTS_LANGUAGE: process.env.QVAC_TTS_LANGUAGE,
+    QVAC_TTS_USE_GPU: process.env.QVAC_TTS_USE_GPU,
     MAX_UPLOAD_MB: process.env.MAX_UPLOAD_MB,
     JOB_MAX_ATTEMPTS: process.env.JOB_MAX_ATTEMPTS,
     RENDER_CONCURRENCY: process.env.RENDER_CONCURRENCY,

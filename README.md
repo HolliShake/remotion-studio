@@ -72,7 +72,26 @@ This command runs both processes in the foreground; press **Ctrl-C** to stop the
 
 **Simulated GitHub Copilot (`AGENT_RUNTIME=copilot-sim`):** the full Copilot experience without a subscription — `GET /api/copilot/models` lists a real-looking model catalog (gpt-4.1, claude-sonnet-4.5, o4-mini, gemini-2.5-pro…), `PATCH /api/copilot/connection` selects a model (creating the simulated connection any user can use), and generation runs a chat-style runtime through the same orchestrator: it reads the scene context, narrates its turns in the activity feed, writes the item through `write_file`, and typechecks and render-verifies like the process rules demand. It generates **real 3D clips** — `@remotion/three` + `three.js` scenes driven by `useCurrentFrame()` — whenever the brief calls for 3D, and kinetic-typography clips otherwise. `COPILOT_SIM_MODEL` pins the default model. A user's real connection (GitHub OAuth or provider key) always wins over the simulated one.
 
-Audio generation from prompts needs an OpenAI-compatible TTS endpoint (`AUDIO_TTS_BASE_URL`, `AUDIO_TTS_API_KEY`, `AUDIO_TTS_MODEL`, `AUDIO_TTS_VOICE`); without it audio jobs fail with a clear message (which provider to use is an open question from the plan).
+**Audio generation:** prompt-based audio items can use an OpenAI-compatible TTS endpoint (`AUDIO_TTS_PROVIDER=openai-compatible`, `AUDIO_TTS_BASE_URL`, `AUDIO_TTS_API_KEY`, `AUDIO_TTS_MODEL`, `AUDIO_TTS_VOICE`) or local Chatterbox Turbo GGUFs through [`@qvac/tts-ggml`](https://www.npmjs.com/package/@qvac/tts-ggml). The package's native addon runs in a persistent Bare helper process, keeping model inference separate from the app's Node.js worker. Download the two model files explicitly (weights are not fetched during app installation):
+
+```sh
+npm run tts:models:download
+```
+
+The downloader shows per-file byte progress, completion percentage, and transfer rate while each model is arriving.
+
+Then configure the app's environment and restart the worker:
+
+```dotenv
+AUDIO_TTS_PROVIDER=qvac-ggml
+QVAC_TTS_MODEL_DIR=./data/tts-models/chatterbox
+QVAC_TTS_LANGUAGE=en
+QVAC_TTS_USE_GPU=false
+# Optional voice cloning: mono WAV reference audio, at least 5 seconds.
+# QVAC_TTS_REFERENCE_AUDIO=./data/tts-models/reference.wav
+```
+
+The worker loads the Chatterbox model once and reuses it for subsequent audio jobs. `studio_status` reports local audio generation as available only when both `chatterbox-t3-turbo.gguf` and `chatterbox-s3gen.gguf` are non-empty files. Review the model's terms before use, particularly for commercial projects. Without either configured provider or the required local model files, audio jobs report a clear setup error.
 
 **Login-method policy (AI settings):** which models a user can run is decided by how they sign in.
 

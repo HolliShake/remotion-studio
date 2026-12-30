@@ -27,8 +27,13 @@
         --code: #0a0c11;
         --content-width: 1180px;
         font-family:
-          Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
-          "Segoe UI", sans-serif;
+          Inter,
+          ui-sans-serif,
+          system-ui,
+          -apple-system,
+          BlinkMacSystemFont,
+          'Segoe UI',
+          sans-serif;
         scroll-behavior: smooth;
         scroll-padding-top: 30px;
       }
@@ -40,8 +45,7 @@
       body {
         margin: 0;
         background:
-          radial-gradient(ellipse at 68% -12%, rgb(91 214 182 / 10%), transparent 34rem),
-          var(--bg);
+          radial-gradient(ellipse at 68% -12%, rgb(91 214 182 / 10%), transparent 34rem), var(--bg);
         color: var(--text);
         font-size: 15px;
         line-height: 1.7;
@@ -66,8 +70,7 @@
       code,
       pre,
       kbd {
-        font-family:
-          "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+        font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
       }
 
       code {
@@ -185,9 +188,7 @@
         padding: 37px;
         border: 1px solid var(--line);
         border-radius: 18px;
-        background:
-          linear-gradient(120deg, rgb(91 214 182 / 9%), transparent 55%),
-          var(--panel);
+        background: linear-gradient(120deg, rgb(91 214 182 / 9%), transparent 55%), var(--panel);
       }
 
       .hero::after {
@@ -201,7 +202,7 @@
         box-shadow:
           0 0 0 30px rgb(156 232 210 / 3%),
           0 0 0 66px rgb(156 232 210 / 2%);
-        content: "";
+        content: '';
         pointer-events: none;
       }
 
@@ -222,7 +223,7 @@
         border-radius: 50%;
         background: var(--accent-strong);
         box-shadow: 0 0 14px rgb(91 214 182 / 70%);
-        content: "";
+        content: '';
       }
 
       h1,
@@ -682,9 +683,9 @@
           <span class="eyebrow">Standalone documentation</span>
           <h1 id="page-title">Plan, create, and render videos with AI.</h1>
           <p>
-            AI Remotion Studio is a local-first video workspace. You own the
-            project and timeline; AI creates the code for individual clips.
-            Edit timing without asking a model to rewrite your video.
+            AI Remotion Studio is a local-first video workspace. You own the project and timeline;
+            AI creates the code for individual clips. Edit timing without asking a model to rewrite
+            your video.
           </p>
           <div class="hero-actions">
             <a class="button primary" href="#quick-start">Get started</a>
@@ -712,39 +713,37 @@
           <p class="section-kicker">01 · Overview</p>
           <h2>One studio, three cooperating processes</h2>
           <p class="lead">
-            The web app is the editor and API. A separate Node worker performs
-            background generation, preview builds, still verification, and
-            renders. SQLite stores project state; project folders hold the
-            generated Remotion source.
+            The web app is the editor and API. A separate Node worker performs background
+            generation, preview builds, still verification, and renders. SQLite stores project
+            state; project folders hold the generated Remotion source.
           </p>
           <div class="card-grid">
             <article class="card">
               <h3>Web studio</h3>
               <p>
-                Create projects and scenes, manage the timeline and assets,
-                configure AI, and monitor job activity.
+                Create projects and scenes, manage the timeline and assets, configure AI, and
+                monitor job activity.
               </p>
             </article>
             <article class="card">
               <h3>Background worker</h3>
               <p>
-                Runs the agent and media jobs, builds the sandboxed preview,
-                typechecks generated code, and renders video.
+                Runs the agent and media jobs, builds the sandboxed preview, typechecks generated
+                code, and renders video.
               </p>
             </article>
             <article class="card">
               <h3>Project workspace</h3>
               <p>
-                Each project is also a Remotion project, with scene sources,
-                a root composition, assets, and the installed official
-                Remotion skills.
+                Each project is also a Remotion project, with scene sources, a root composition,
+                assets, and the installed official Remotion skills.
               </p>
             </article>
             <article class="card">
               <h3>Job queue</h3>
               <p>
-                Long-running work is queued and reported as jobs. The UI
-                follows progress and recovers eligible work after restarts.
+                Long-running work is queued and reported as jobs. The UI follows progress and
+                recovers eligible work after restarts.
               </p>
             </article>
           </div>
@@ -756,25 +755,21 @@
           <ul>
             <li>Node.js <strong>20.19 or newer</strong>.</li>
             <li>
-              pnpm for the source checkout workflow
-              (<code>packageManager</code> in the project manifest specifies
-              the expected version).
+              pnpm for the source checkout workflow (<code>packageManager</code> in the project
+              manifest specifies the expected version).
             </li>
             <li>
-              Network access for package downloads, AI providers, and
-              installation of official Remotion Agent Skills into new
-              projects.
+              Network access for package downloads, AI providers, and installation of official
+              Remotion Agent Skills into new projects.
             </li>
             <li>
-              A supported headless browser for Remotion stills and video
-              rendering. The system installer ensures Remotion's headless
-              Chrome browser is available.
+              A supported headless browser for Remotion stills and video rendering. The system
+              installer ensures Remotion's headless Chrome browser is available.
             </li>
           </ul>
           <div class="callout">
-            You can use the deterministic local agent runtime without an AI
-            provider key. AI-backed runtimes require the appropriate user
-            connection or server configuration.
+            You can use the deterministic local agent runtime without an AI provider key. AI-backed
+            runtimes require the appropriate user connection or server configuration.
           </div>
         </section>
 
@@ -791,15 +786,12 @@
 cp .env.example .env
 # Set BETTER_AUTH_SECRET to a long, random value in .env
 pnpm dev</code></pre>
-          <p>
-            In a second terminal, start the background worker:
-          </p>
+          <p>In a second terminal, start the background worker:</p>
           <pre><code>pnpm dev:worker</code></pre>
           <p>
-            Visit <code>http://localhost:3000</code>. Register at
-            <code>/sign-up</code>, create a project, then add a scene and a
-            prompt item. If no model credentials are configured, the app
-            selects its local runtime.
+            Visit <code>http://localhost:3000</code>. Register at <code>/sign-up</code>, create a
+            project, then add a scene and a prompt item. If no model credentials are configured, the
+            app selects its local runtime.
           </p>
           <h3>Useful development commands</h3>
           <pre><code>pnpm typecheck
@@ -813,23 +805,25 @@ pnpm build</code></pre>
           <p class="section-kicker">04 · Installed app</p>
           <h2>Install and run the system service</h2>
           <p>
-            Run the explicit installer from the source checkout. This command
-            is separate from the normal npm dependency-install lifecycle:
-            ordinary <code>npm install</code> and <code>npm ci</code> do not
-            trigger the system installation.
+            Run the explicit installer from the source checkout. This command is separate from the
+            normal npm dependency-install lifecycle: ordinary <code>npm install</code> and
+            <code>npm ci</code> do not trigger the system installation.
           </p>
           <pre><code>npm run install</code></pre>
           <div class="table-wrap">
             <table>
               <thead>
-                <tr><th>Platform</th><th>Default behavior</th></tr>
+                <tr>
+                  <th>Platform</th>
+                  <th>Default behavior</th>
+                </tr>
               </thead>
               <tbody>
                 <tr>
                   <td>macOS / Linux, current user</td>
                   <td>
-                    Installs under <code>~/.local/share/remotionstudio</code>
-                    and adds a launcher under <code>~/.local/bin</code>.
+                    Installs under <code>~/.local/share/remotionstudio</code> and adds a launcher
+                    under <code>~/.local/bin</code>.
                   </td>
                 </tr>
                 <tr>
@@ -837,17 +831,16 @@ pnpm build</code></pre>
                   <td>
                     Run <code>sudo npm run install</code> to install under
                     <code>/opt/remotionstudio</code> and add the launcher in
-                    <code>/usr/local/bin</code>. The app service runs as the
-                    invoking user, not root.
+                    <code>/usr/local/bin</code>. The app service runs as the invoking user, not
+                    root.
                   </td>
                 </tr>
                 <tr>
                   <td>Windows</td>
                   <td>
                     Installs under
-                    <code>%LOCALAPPDATA%\Programs\RemotionStudio</code>,
-                    creates a command shim, and updates the user's PATH.
-                    Open a new terminal after installation.
+                    <code>%LOCALAPPDATA%\Programs\RemotionStudio</code>, creates a command shim, and
+                    updates the user's PATH. Open a new terminal after installation.
                   </td>
                 </tr>
               </tbody>
@@ -856,41 +849,33 @@ pnpm build</code></pre>
           <h3>What the installer does</h3>
           <ul>
             <li>
-              Copies <code>.env.production</code> from the source checkout
-              when available, or creates a private config with a generated
-              auth secret.
+              Copies <code>.env.production</code> from the source checkout when available, or
+              creates a private config with a generated auth secret.
             </li>
             <li>
-              Preserves non-empty settings in the installed environment file
-              on reinstall and imports only missing or empty values from the
-              source production file.
+              Preserves non-empty settings in the installed environment file on reinstall and
+              imports only missing or empty values from the source production file.
             </li>
             <li>
-              Installs dependencies, preserves the Remotion browser cache
-              across dependency reinstalls, and ensures the matching
-              headless Chrome browser is available.
+              Installs dependencies, preserves the Remotion browser cache across dependency
+              reinstalls, and ensures the matching headless Chrome browser is available.
             </li>
             <li>Builds the app for production.</li>
           </ul>
-          <p>
-            Start the installed web app and worker together:
-          </p>
+          <p>Start the installed web app and worker together:</p>
           <pre><code>remotionstudio start</code></pre>
           <p>
-            The command stays in the foreground; press <kbd>Ctrl-C</kbd> to
-            stop it. Do not start the service with <code>sudo</code> or as
-            root. By default, the installed studio uses port
-            <code>3210</code> and its preview server uses
-            <code>3211</code>. These differ from development ports
-            <code>3000</code> and <code>3057</code>.
+            The command stays in the foreground; press <kbd>Ctrl-C</kbd> to stop it. Do not start
+            the service with <code>sudo</code> or as root. By default, the installed studio uses
+            port <code>3210</code> and its preview server uses <code>3211</code>. These differ from
+            development ports <code>3000</code> and <code>3057</code>.
           </p>
           <p>
             Installer paths can be overridden with
-            <code>REMOTIONSTUDIO_USER</code>,
-            <code>REMOTIONSTUDIO_INSTALL_DIR</code>, and
-            <code>REMOTIONSTUDIO_BIN_DIR</code>. Database and project data are
-            stored under the install directory's <code>data</code> folder;
-            development data is not copied into the system install.
+            <code>REMOTIONSTUDIO_USER</code>, <code>REMOTIONSTUDIO_INSTALL_DIR</code>, and
+            <code>REMOTIONSTUDIO_BIN_DIR</code>. Database and project data are stored under the
+            install directory's <code>data</code> folder; development data is not copied into the
+            system install.
           </p>
         </section>
 
@@ -898,13 +883,17 @@ pnpm build</code></pre>
           <p class="section-kicker">05 · Configuration</p>
           <h2>Environment settings and AI connections</h2>
           <p>
-            The source checkout starts from <code>.env.example</code>. Keep
-            secrets private and do not commit real credentials.
+            The source checkout starts from <code>.env.example</code>. Keep secrets private and do
+            not commit real credentials.
           </p>
           <div class="table-wrap">
             <table>
               <thead>
-                <tr><th>Setting</th><th>Purpose</th><th>Notes</th></tr>
+                <tr>
+                  <th>Setting</th>
+                  <th>Purpose</th>
+                  <th>Notes</th>
+                </tr>
               </thead>
               <tbody>
                 <tr>
@@ -915,7 +904,9 @@ pnpm build</code></pre>
                 <tr>
                   <td><code>BETTER_AUTH_URL</code></td>
                   <td>Canonical URL used by authentication.</td>
-                  <td>For local development, the example uses <code>http://localhost:3000</code>.</td>
+                  <td>
+                    For local development, the example uses <code>http://localhost:3000</code>.
+                  </td>
                 </tr>
                 <tr>
                   <td><code>ALLOW_SIGNUP</code></td>
@@ -935,17 +926,25 @@ pnpm build</code></pre>
                 <tr>
                   <td><code>AGENT_RUNTIME</code></td>
                   <td>Selects the server-side agent runtime.</td>
-                  <td><code>copilot</code>, <code>copilot-sim</code>, <code>anthropic</code>, or <code>local</code>.</td>
+                  <td>
+                    <code>copilot</code>, <code>copilot-sim</code>, <code>anthropic</code>, or
+                    <code>local</code>.
+                  </td>
                 </tr>
                 <tr>
                   <td><code>PREVIEW_PORT</code> / <code>PREVIEW_ORIGIN</code></td>
                   <td>Separate origin for sandboxed scene previews.</td>
-                  <td>Example development values are <code>3057</code> and <code>http://localhost:3057</code>.</td>
+                  <td>
+                    Example development values are <code>3057</code> and
+                    <code>http://localhost:3057</code>.
+                  </td>
                 </tr>
                 <tr>
                   <td><code>RENDER_CONCURRENCY</code></td>
                   <td>Number of browser tabs rendering frames in parallel.</td>
-                  <td>Lower concurrency uses less memory; <code>1</code> is the conservative setting.</td>
+                  <td>
+                    Lower concurrency uses less memory; <code>1</code> is the conservative setting.
+                  </td>
                 </tr>
                 <tr>
                   <td><code>SCENE_STILL_VALIDATION</code></td>
@@ -958,44 +957,59 @@ pnpm build</code></pre>
           <h3>Choose how the agent connects</h3>
           <ul>
             <li>
-              <strong>Local:</strong> deterministic templates; no model key is
-              needed. Suitable for trying the complete job flow.
+              <strong>Local:</strong> deterministic templates; no model key is needed. Suitable for
+              trying the complete job flow.
             </li>
             <li>
-              <strong>GitHub Copilot:</strong> configure
-              <code>GITHUB_CLIENT_ID</code> and
-              <code>GITHUB_CLIENT_SECRET</code> to enable GitHub sign-in.
-              Signing in with GitHub connects the user's Copilot subscription
-              automatically. A server token can also be supplied with
-              <code>COPILOT_GITHUB_TOKEN</code>.
+              <strong>GitHub Copilot:</strong> configure <code>GITHUB_CLIENT_ID</code> and
+              <code>GITHUB_CLIENT_SECRET</code> to enable GitHub sign-in. Signing in with GitHub
+              connects the user's Copilot subscription automatically. A server token can also be
+              supplied with <code>COPILOT_GITHUB_TOKEN</code>.
             </li>
             <li>
-              <strong>Bring your own provider key:</strong> email/password
-              users can connect Anthropic, OpenAI, DeepSeek, or Gemini in AI
-              settings. Provider keys are encrypted at rest and are not
-              returned to the browser.
+              <strong>Bring your own provider key:</strong> email/password users can connect
+              Anthropic, OpenAI, DeepSeek, or Gemini in AI settings. Provider keys are encrypted at
+              rest and are not returned to the browser.
             </li>
             <li>
-              <strong>Simulated Copilot:</strong> set
-              <code>AGENT_RUNTIME=copilot-sim</code> to exercise a chat-like
-              generation flow without a GitHub token.
+              <strong>Simulated Copilot:</strong> set <code>AGENT_RUNTIME=copilot-sim</code> to
+              exercise a chat-like generation flow without a GitHub token.
             </li>
           </ul>
           <p>
             For server-side Anthropic use, set
-            <code>AGENT_RUNTIME=anthropic</code> and
-            <code>ANTHROPIC_API_KEY</code>. A user's own AI connection takes
-            precedence over the server's runtime setting.
+            <code>AGENT_RUNTIME=anthropic</code> and <code>ANTHROPIC_API_KEY</code>. A user's own AI
+            connection takes precedence over the server's runtime setting.
           </p>
           <h3>Optional audio generation</h3>
           <p>
-            Prompt-based audio generation requires an OpenAI-compatible text
-            to speech endpoint. Configure
-            <code>AUDIO_TTS_BASE_URL</code>,
-            <code>AUDIO_TTS_API_KEY</code>,
-            <code>AUDIO_TTS_MODEL</code>, and
-            <code>AUDIO_TTS_VOICE</code>. Without these settings, audio jobs
-            report a configuration error.
+            Prompt-based audio items support an OpenAI-compatible TTS service or local Chatterbox
+            Turbo GGUFs through
+            <a href="https://www.npmjs.com/package/@qvac/tts-ggml">@qvac/tts-ggml</a>. The native
+            addon runs in a persistent Bare helper process so it does not load into the Node.js
+            worker. Download the model weights explicitly; ordinary app installation does not fetch
+            them:
+          </p>
+          <pre><code>npm run tts:models:download</code></pre>
+          <p>
+            The downloader reports per-file bytes received, percentage, transfer rate and cached
+            registry blocks while it runs.
+          </p>
+          <p>Configure the studio environment and restart the worker:</p>
+          <pre><code>AUDIO_TTS_PROVIDER=qvac-ggml
+QVAC_TTS_MODEL_DIR=./data/tts-models/chatterbox
+QVAC_TTS_LANGUAGE=en
+QVAC_TTS_USE_GPU=false
+# Optional voice cloning: mono WAV reference recording, at least 5 seconds.
+# QVAC_TTS_REFERENCE_AUDIO=./data/tts-models/reference.wav</code></pre>
+          <p>
+            The worker loads the local model once and reuses it. Audio generation becomes available
+            only when both <code>chatterbox-t3-turbo.gguf</code> and
+            <code>chatterbox-s3gen.gguf</code> are non-empty files in the configured model
+            directory. Review the model terms before use. For OpenAI-compatible TTS, set
+            <code>AUDIO_TTS_PROVIDER=openai-compatible</code>, <code>AUDIO_TTS_BASE_URL</code>,
+            <code>AUDIO_TTS_API_KEY</code>, and <code>AUDIO_TTS_MODEL</code>; the voice defaults to
+            <code>alloy</code> and can be changed with <code>AUDIO_TTS_VOICE</code>.
           </p>
         </section>
 
@@ -1004,39 +1018,36 @@ pnpm build</code></pre>
           <h2>Make a first video</h2>
           <ol class="steps">
             <li>
-              <strong>Create a project.</strong> Give it a name and, if you
-              plan to use autopilot, write a project-level creative prompt.
+              <strong>Create a project.</strong> Give it a name and, if you plan to use autopilot,
+              write a project-level creative prompt.
             </li>
             <li>
-              <strong>Create a scene.</strong> A scene starts with its video
-              and audio tracks and a Remotion source workspace.
+              <strong>Create a scene.</strong> A scene starts with its video and audio tracks and a
+              Remotion source workspace.
             </li>
             <li>
-              <strong>Add a prompt item.</strong> Place it on the video track
-              and write a complete creative brief rather than a short label.
+              <strong>Add a prompt item.</strong> Place it on the video track and write a complete
+              creative brief rather than a short label.
             </li>
             <li>
-              <strong>Generate and inspect.</strong> Start generation, follow
-              the activity feed, and inspect the preview and generated code.
+              <strong>Generate and inspect.</strong> Start generation, follow the activity feed, and
+              inspect the preview and generated code.
             </li>
             <li>
-              <strong>Iterate and export.</strong> Adjust the brief or
-              timeline, then render the scene or assemble and render a Final
-              Cut for the whole project.
+              <strong>Iterate and export.</strong> Adjust the brief or timeline, then render the
+              scene or assemble and render a Final Cut for the whole project.
             </li>
           </ol>
           <div class="callout">
-            A useful clip brief describes the subject, exact on-screen text,
-            style and palette, motion beats, and how the clip enters and exits.
-            Example: “A deep navy title card; the word ORBIT types on in
-            warm-white uppercase letters, a thin mint ring draws around it,
+            A useful clip brief describes the subject, exact on-screen text, style and palette,
+            motion beats, and how the clip enters and exits. Example: “A deep navy title card; the
+            word ORBIT types on in warm-white uppercase letters, a thin mint ring draws around it,
             then the composition settles and fades out.”
           </div>
           <p>
-            Type <kbd>@</kbd> while editing a prompt to mention an uploaded
-            asset. Mentioned assets are associated with the clip and can be
-            consumed by generated code when the asset type and workflow allow
-            it.
+            Type <kbd>@</kbd> while editing a prompt to mention an uploaded asset. Mentioned assets
+            are associated with the clip and can be consumed by generated code when the asset type
+            and workflow allow it.
           </p>
         </section>
 
@@ -1054,46 +1065,41 @@ pnpm build</code></pre>
             <article class="card">
               <h3>Scene</h3>
               <p>
-                A Remotion composition with its own dimensions, frame rate,
-                duration, source folder, and timeline.
+                A Remotion composition with its own dimensions, frame rate, duration, source folder,
+                and timeline.
               </p>
             </article>
             <article class="card">
               <h3>Tracks</h3>
               <p>
-                Each scene has a video track and an audio track. Tracks carry
-                layer order and mixer controls such as volume, mute, solo,
-                lock, and transition.
+                Each scene has a video track and an audio track. Tracks carry layer order and mixer
+                controls such as volume, mute, solo, lock, and transition.
               </p>
             </article>
             <article class="card">
               <h3>Track items</h3>
               <p>
-                A clip is positioned by start frame and duration. It can be a
-                generated prompt, a media asset, or a reference to another
-                scene.
+                A clip is positioned by start frame and duration. It can be a generated prompt, a
+                media asset, or a reference to another scene.
               </p>
             </article>
           </div>
           <p>
-            Timeline time is measured in frames at the scene's frame rate.
-            For example, 300 frames is 10 seconds at 30 fps. Items on a single
-            track do not overlap. Moving or resizing an item updates timeline
-            data; it does not require the agent to regenerate the code.
+            Timeline time is measured in frames at the scene's frame rate. For example, 300 frames
+            is 10 seconds at 30 fps. Items on a single track do not overlap. Moving or resizing an
+            item updates timeline data; it does not require the agent to regenerate the code.
           </p>
           <p>
-            The studio keeps generated scene timelines synchronized with the
-            database. It rejects cyclic scene references, cross-project scene
-            references, and incompatible frame rates. The automatically
-            assembled Final Cut is made from scene-reference clips; do not
-            plan or hand-create it as an ordinary scene.
+            The studio keeps generated scene timelines synchronized with the database. It rejects
+            cyclic scene references, cross-project scene references, and incompatible frame rates.
+            The automatically assembled Final Cut is made from scene-reference clips; do not plan or
+            hand-create it as an ordinary scene.
           </p>
           <h3>Clip lifecycle</h3>
           <p>
-            Prompt items move through draft, generating, and ready states.
-            Changes to a generated brief can mark the clip stale; generation
-            failures are surfaced in the job and activity feed. Failed work is
-            retried within a bounded attempt budget, then quarantined for
+            Prompt items move through draft, generating, and ready states. Changes to a generated
+            brief can mark the clip stale; generation failures are surfaced in the job and activity
+            feed. Failed work is retried within a bounded attempt budget, then quarantined for
             inspection instead of blocking the queue.
           </p>
         </section>
@@ -1110,24 +1116,21 @@ pnpm build</code></pre>
           </ol>
           <p>
             Generated video code belongs in
-            <code>src/items/&lt;itemId&gt;/index.tsx</code>. Components use
-            Remotion frame hooks and <code>useVideoConfig()</code> so their
-            animation scales when duration changes. The writing agent is
-            instructed to apply the official <code>remotion-markup</code>
-            skill installed in the project and can read linked skill guidance
-            through its restricted tool.
+            <code>src/items/&lt;itemId&gt;/index.tsx</code>. Components use Remotion frame hooks and
+            <code>useVideoConfig()</code> so their animation scales when duration changes. The
+            writing agent is instructed to apply the official <code>remotion-markup</code>
+            skill installed in the project and can read linked skill guidance through its restricted
+            tool.
           </p>
           <div class="callout warning">
-            Generated clips are isolated to their item folder and have a
-            restricted import allowlist. Do not treat generated source as
-            trusted server code; production deployments that serve untrusted
-            users need stronger container and network isolation.
+            Generated clips are isolated to their item folder and have a restricted import
+            allowlist. Do not treat generated source as trusted server code; production deployments
+            that serve untrusted users need stronger container and network isolation.
           </div>
           <p>
-            Audio-track prompt items are scripts or audio descriptions handled
-            by the audio generation path; video-track prompt items are
-            Remotion components. Uploads can also be placed directly on the
-            timeline as asset clips.
+            Audio-track prompt items are scripts or audio descriptions handled by the audio
+            generation path; video-track prompt items are Remotion components. Uploads can also be
+            placed directly on the timeline as asset clips.
           </p>
         </section>
 
@@ -1135,27 +1138,17 @@ pnpm build</code></pre>
           <p class="section-kicker">09 · Project planning</p>
           <h2>Autopilot and project memory</h2>
           <p>
-            Set a project-level prompt describing the desired video.
-            Autopilot reads that prompt and the project's
-            <code>memory.md</code>, produces a structured plan for scenes and
-            items, and queues generation jobs. After a run, it records
-            learnings in <code>memory.md</code> so later runs can build on
-            them. The work runs in the background; the activity feed reports
+            Set a project-level prompt describing the desired video. Autopilot reads that prompt and
+            the project's
+            <code>memory.md</code>, produces a structured plan for scenes and items, and queues
+            generation jobs. After a run, it records learnings in <code>memory.md</code> so later
+            runs can build on them. The work runs in the background; the activity feed reports
             progress and errors.
           </p>
           <ul>
-            <li>
-              Make the project prompt describe the whole video and its
-              intended structure.
-            </li>
-            <li>
-              Include assets or brand guidance in the project and item
-              prompts.
-            </li>
-            <li>
-              Review generated scenes and clips before rendering the final
-              video.
-            </li>
+            <li>Make the project prompt describe the whole video and its intended structure.</li>
+            <li>Include assets or brand guidance in the project and item prompts.</li>
+            <li>Review generated scenes and clips before rendering the final video.</li>
             <li>
               Use the project dialog to update the prompt or inspect/edit
               <code>memory.md</code>.
@@ -1167,22 +1160,19 @@ pnpm build</code></pre>
           <p class="section-kicker">10 · Media</p>
           <h2>Assets, voice, and the audio mixer</h2>
           <p>
-            Upload media from the project studio and place it on a scene track
-            as an asset item, or mention an asset in a prompt. Uploads are
-            checked by their content type; unsupported or unknown formats are
-            rejected. The studio supports common audio, image, video, and
-            WOFF2 font assets, subject to configured size limits.
+            Upload media from the project studio and place it on a scene track as an asset item, or
+            mention an asset in a prompt. Uploads are checked by their content type; unsupported or
+            unknown formats are rejected. The studio supports common audio, image, video, and WOFF2
+            font assets, subject to configured size limits.
           </p>
           <p>
-            The track mixer provides volume, mute, solo, and lock controls.
-            Solo behavior silences other tracks while any track is soloed.
-            Generated audio items are expected to use the project's audio
-            mixer hook so clip output follows the track fader and mute/solo
-            state.
+            The track mixer provides volume, mute, solo, and lock controls. Solo behavior silences
+            other tracks while any track is soloed. Generated audio items are expected to use the
+            project's audio mixer hook so clip output follows the track fader and mute/solo state.
           </p>
           <p>
-            Audio uploads display waveforms in the timeline. Prompt-driven
-            speech generation requires the optional TTS endpoint described in
+            Audio uploads display waveforms in the timeline. Prompt-driven speech generation
+            requires the optional TTS endpoint described in
             <a href="#configuration">Configuration</a>.
           </p>
         </section>
@@ -1191,29 +1181,25 @@ pnpm build</code></pre>
           <p class="section-kicker">11 · Preview and export</p>
           <h2>Preview and render your work</h2>
           <p>
-            The live preview is built by the worker and displayed in a
-            sandboxed iframe on a separate origin. The player follows timeline
-            seek and playback updates. When a preview build finishes, the
-            studio reloads it automatically.
+            The live preview is built by the worker and displayed in a sandboxed iframe on a
+            separate origin. The player follows timeline seek and playback updates. When a preview
+            build finishes, the studio reloads it automatically.
           </p>
           <ul>
+            <li>Render a scene to export one composition.</li>
             <li>
-              Render a scene to export one composition.
+              Render a project to export the Final Cut, if one exists. Otherwise, project export
+              plays all scenes in position order.
             </li>
             <li>
-              Render a project to export the Final Cut, if one exists.
-              Otherwise, project export plays all scenes in position order.
-            </li>
-            <li>
-              Watch render progress in the job activity feed and retrieve the
-              completed output from the render controls or MCP tools.
+              Watch render progress in the job activity feed and retrieve the completed output from
+              the render controls or MCP tools.
             </li>
           </ul>
           <p>
-            Rendering uses Remotion's bundler and renderer with the
-            headless-browser installation. Rendering one job at a time is the
-            safe default; increase <code>RENDER_CONCURRENCY</code> only when
-            the host has sufficient memory.
+            Rendering uses Remotion's bundler and renderer with the headless-browser installation.
+            Rendering one job at a time is the safe default; increase
+            <code>RENDER_CONCURRENCY</code> only when the host has sufficient memory.
           </p>
         </section>
 
@@ -1221,41 +1207,47 @@ pnpm build</code></pre>
           <p class="section-kicker">12 · Integrations</p>
           <h2>Connect and use an MCP client</h2>
           <p>
-            The built-in MCP endpoint exposes project, scene, timeline, asset,
-            generation, job, and rendering tools over stateless Streamable
-            HTTP.
+            The built-in MCP endpoint exposes project, scene, timeline, asset, generation, job, and
+            rendering tools over stateless Streamable HTTP.
           </p>
           <h3>1. Create or copy your MCP token</h3>
           <ol class="steps">
-            <li>Sign in to AI Remotion Studio with the account that owns the projects you want to access.</li>
-            <li>Open <strong>AI settings</strong> and find the <strong>Built-in MCP server</strong> section.</li>
             <li>
-              The studio creates your personal MCP token automatically the
-              first time it loads this section. Copy the displayed token and
-              the endpoint using their copy buttons.
+              Sign in to AI Remotion Studio with the account that owns the projects you want to
+              access.
             </li>
             <li>
-              Store the token as a secret in your MCP client configuration.
-              The token grants access as your studio account; do not share it.
+              Open <strong>AI settings</strong> and find the
+              <strong>Built-in MCP server</strong> section.
+            </li>
+            <li>
+              The studio creates your personal MCP token automatically the first time it loads this
+              section. Copy the displayed token and the endpoint using their copy buttons.
+            </li>
+            <li>
+              Store the token as a secret in your MCP client configuration. The token grants access
+              as your studio account; do not share it.
             </li>
           </ol>
           <p>
-            To replace a token, use the rotate-token control in the same
-            section. Rotation immediately invalidates the previous token, so
-            update every connected client with the new value.
+            To replace a token, use the rotate-token control in the same section. Rotation
+            immediately invalidates the previous token, so update every connected client with the
+            new value.
           </p>
           <div class="table-wrap">
             <table>
               <thead>
-                <tr><th>Connection value</th><th>Setting</th></tr>
+                <tr>
+                  <th>Connection value</th>
+                  <th>Setting</th>
+                </tr>
               </thead>
               <tbody>
                 <tr>
                   <td>Endpoint</td>
                   <td>
-                    Copy the full URL from AI settings. Development commonly
-                    uses <code>http://localhost:3000/api/mcp</code>; the
-                    installed app defaults to
+                    Copy the full URL from AI settings. Development commonly uses
+                    <code>http://localhost:3000/api/mcp</code>; the installed app defaults to
                     <code>http://localhost:3210/api/mcp</code>.
                   </td>
                 </tr>
@@ -1275,10 +1267,9 @@ pnpm build</code></pre>
           </div>
           <h3>2. Add the remote server to your MCP client</h3>
           <p>
-            In a client that accepts Streamable HTTP server entries with a URL
-            and custom headers, configure the endpoint and bearer token like
-            this. Replace the URL with the value shown by your studio and
-            replace the placeholder with your actual token:
+            In a client that accepts Streamable HTTP server entries with a URL and custom headers,
+            configure the endpoint and bearer token like this. Replace the URL with the value shown
+            by your studio and replace the placeholder with your actual token:
           </p>
           <pre><code>{
   "mcpServers": {
@@ -1291,84 +1282,70 @@ pnpm build</code></pre>
   }
 }</code></pre>
           <p>
-            Client configuration formats differ. If your client has a form,
-            enter the same URL and header there; if it uses a different config
-            shape, map these values to its remote Streamable HTTP MCP
-            settings. Save the configuration and reconnect or reload the
-            client. Confirm that its tool list includes Remotion Studio
-            tools. Do not commit a config file containing the real token.
+            Client configuration formats differ. If your client has a form, enter the same URL and
+            header there; if it uses a different config shape, map these values to its remote
+            Streamable HTTP MCP settings. Save the configuration and reconnect or reload the client.
+            Confirm that its tool list includes Remotion Studio tools. Do not commit a config file
+            containing the real token.
           </p>
           <h3>3. Ask the client to do work</h3>
           <p>
-            Once connected, use the MCP client in natural language. It will
-            call the available tools and report results. For example:
+            Once connected, use the MCP client in natural language. It will call the available tools
+            and report results. For example:
           </p>
           <div class="card-grid">
             <article class="card">
               <h3>Build a clip manually</h3>
               <p>
-                “Create a project for a short product teaser. Add a 10-second
-                1920×1080 scene, add a video prompt item with this complete
-                creative brief, generate it, wait for the job to finish, and
-                render the scene.”
+                “Create a project for a short product teaser. Add a 10-second 1920×1080 scene, add a
+                video prompt item with this complete creative brief, generate it, wait for the job
+                to finish, and render the scene.”
               </p>
             </article>
             <article class="card">
               <h3>Plan a whole project</h3>
               <p>
-                “Create a project from this brief, run autopilot, wait for it
-                to finish, render the project, and give me the render result.”
+                “Create a project from this brief, run autopilot, wait for it to finish, render the
+                project, and give me the render result.”
               </p>
             </article>
           </div>
-          <p>
-            Typical tool sequences are:
-          </p>
+          <p>Typical tool sequences are:</p>
           <ul>
             <li>
               <strong>Manual generation:</strong>
-              <code>create_project</code> →
-              <code>create_scene</code> →
-              <code>create_track_item</code> →
-              <code>generate_item</code> →
-              <code>wait_for_job</code> →
-              <code>render_scene</code> →
-              <code>get_render</code> or <code>download_render</code>.
+              <code>create_project</code> → <code>create_scene</code> →
+              <code>create_track_item</code> → <code>generate_item</code> →
+              <code>wait_for_job</code> → <code>render_scene</code> → <code>get_render</code> or
+              <code>download_render</code>.
             </li>
             <li>
               <strong>Autopilot:</strong>
-              <code>create_project</code> →
-              <code>autopilot_project</code> →
-              <code>wait_for_job</code> →
-              <code>render_project</code> →
-              <code>wait_for_job</code> →
+              <code>create_project</code> → <code>autopilot_project</code> →
+              <code>wait_for_job</code> → <code>render_project</code> → <code>wait_for_job</code> →
               <code>get_render</code> or <code>download_render</code>.
             </li>
             <li>
               <strong>Inspect existing work:</strong>
-              <code>list_projects</code>, then ask the client to inspect a
-              project, its scenes, assets, jobs, or render status using the
-              available tools.
+              <code>list_projects</code>, then ask the client to inspect a project, its scenes,
+              assets, jobs, or render status using the available tools.
             </li>
           </ul>
           <p>
-            Jobs run asynchronously. Have the client wait for the returned job
-            to complete before requesting its render or download. For clips
-            authored directly by the MCP client, it can use
-            <code>write_item_code</code>; the studio still typechecks the code,
-            applies its import and path restrictions, and verifies a rendered
-            still.
+            Jobs run asynchronously. Have the client wait for the returned job to complete before
+            requesting its render or download. For clips authored directly by the MCP client, it can
+            use
+            <code>write_item_code</code>; the studio still typechecks the code, applies its import
+            and path restrictions, and verifies a rendered still.
           </p>
           <p>
-            The MCP toolset covers projects, scenes, timeline items, assets,
-            generation, jobs, rendering, and downloads. See the
-            <a href="../README.md">project README</a> for the full tool
-            inventory.
+            The MCP toolset covers projects, scenes, timeline items, assets, generation, jobs,
+            rendering, and downloads. See the
+            <a href="../README.md">project README</a> for the full tool inventory.
           </p>
           <div class="callout danger">
-            Treat MCP tokens as passwords. Use only a trusted client, avoid
-            pasting tokens into logs or issue reports, and revoke a token if
-            you believe it has been exposed.
+            Treat MCP tokens as passwords. Use only a trusted client, avoid pasting tokens into logs
+            or issue reports, and revoke a token if you believe it has been exposed.
           </div>
         </section>
 
@@ -1377,38 +1354,36 @@ pnpm build</code></pre>
           <h2>Security and deployment notes</h2>
           <ul>
             <li>
-              Configure a unique, long <code>BETTER_AUTH_SECRET</code> and
-              keep the app and worker on the same value.
+              Configure a unique, long <code>BETTER_AUTH_SECRET</code> and keep the app and worker
+              on the same value.
             </li>
             <li>
-              Disable signup with <code>ALLOW_SIGNUP=false</code> when you no
-              longer want new accounts.
+              Disable signup with <code>ALLOW_SIGNUP=false</code> when you no longer want new
+              accounts.
             </li>
             <li>
-              Keep provider keys, OAuth client secrets, auth secrets, and MCP
-              tokens out of source control.
+              Keep provider keys, OAuth client secrets, auth secrets, and MCP tokens out of source
+              control.
             </li>
             <li>
-              User/project ownership checks scope access to the owning
-              account. Uploads and generated file operations are constrained
-              to the appropriate project paths.
+              User/project ownership checks scope access to the owning account. Uploads and
+              generated file operations are constrained to the appropriate project paths.
             </li>
             <li>
-              The application is designed for local or trusted-team use.
-              Before hosting for untrusted users, isolate typecheck, bundle,
-              preview, and render operations in containers without secrets
-              and without network access.
+              The application is designed for local or trusted-team use. Before hosting for
+              untrusted users, isolate typecheck, bundle, preview, and render operations in
+              containers without secrets and without network access.
             </li>
             <li>
-              Review deployment networking, account policy, and the Remotion
-              license before exposing the service publicly.
+              Review deployment networking, account policy, and the Remotion license before exposing
+              the service publicly.
             </li>
           </ul>
           <p>
             Production builds can be started directly with
-            <code>pnpm build</code>, then <code>pnpm start</code> for the web
-            app and <code>pnpm worker</code> for the background worker. The
-            system installer provides a combined launcher.
+            <code>pnpm build</code>, then <code>pnpm start</code> for the web app and
+            <code>pnpm worker</code> for the background worker. The system installer provides a
+            combined launcher.
           </p>
         </section>
 
@@ -1418,7 +1393,10 @@ pnpm build</code></pre>
           <div class="table-wrap">
             <table>
               <thead>
-                <tr><th>Symptom</th><th>Check</th></tr>
+                <tr>
+                  <th>Symptom</th>
+                  <th>Check</th>
+                </tr>
               </thead>
               <tbody>
                 <tr>
@@ -1426,54 +1404,51 @@ pnpm build</code></pre>
                   <td>
                     Confirm the worker is running with
                     <code>pnpm dev:worker</code> during development, or use
-                    <code>remotionstudio start</code> for the installed app.
-                    Read the job activity and worker logs for errors.
+                    <code>remotionstudio start</code> for the installed app. Read the job activity
+                    and worker logs for errors.
                   </td>
                 </tr>
                 <tr>
                   <td>GitHub sign-in is unavailable.</td>
                   <td>
-                    Set <code>GITHUB_CLIENT_ID</code> and
-                    <code>GITHUB_CLIENT_SECRET</code> in the environment
-                    loaded by the app, then restart it.
+                    Set <code>GITHUB_CLIENT_ID</code> and <code>GITHUB_CLIENT_SECRET</code> in the
+                    environment loaded by the app, then restart it.
                   </td>
                 </tr>
                 <tr>
                   <td>Preview works but audio prompt jobs fail.</td>
                   <td>
-                    Configure the OpenAI-compatible TTS base URL, key, model,
-                    and voice; audio generation needs a provider.
+                    Configure the OpenAI-compatible TTS base URL, key, model, and voice; audio
+                    generation needs a provider.
                   </td>
                 </tr>
                 <tr>
                   <td>Browser-based stills or renders fail.</td>
                   <td>
-                    Check that the matching Remotion headless Chrome browser
-                    is installed, that the worker can access it, and that
-                    the machine has enough memory.
+                    Check that the matching Remotion headless Chrome browser is installed, that the
+                    worker can access it, and that the machine has enough memory.
                   </td>
                 </tr>
                 <tr>
                   <td>The development site opens but preview does not load.</td>
                   <td>
                     Run the worker, verify <code>PREVIEW_PORT</code> and
-                    <code>PREVIEW_ORIGIN</code>, and ensure the preview port
-                    is reachable from the browser.
+                    <code>PREVIEW_ORIGIN</code>, and ensure the preview port is reachable from the
+                    browser.
                   </td>
                 </tr>
                 <tr>
                   <td>New project creation fails while installing skills.</td>
                   <td>
-                    Project scaffolding downloads official Remotion Agent
-                    Skills. Check network access and the installer error,
-                    then retry after connectivity is restored.
+                    Project scaffolding downloads official Remotion Agent Skills. Check network
+                    access and the installer error, then retry after connectivity is restored.
                   </td>
                 </tr>
                 <tr>
                   <td>Signup is closed.</td>
                   <td>
-                    Set <code>ALLOW_SIGNUP=true</code> only if new
-                    registrations should be permitted.
+                    Set <code>ALLOW_SIGNUP=true</code> only if new registrations should be
+                    permitted.
                   </td>
                 </tr>
               </tbody>
@@ -1485,31 +1460,30 @@ pnpm build</code></pre>
           <p class="section-kicker">15 · Licensing</p>
           <h2>Remotion licensing</h2>
           <p>
-            Remotion's terms depend on company size and usage, including
-            automated rendering. Review the current
+            Remotion's terms depend on company size and usage, including automated rendering. Review
+            the current
             <a href="https://www.remotion.dev/docs/license/pricing">Remotion license and pricing</a>
             before deploying or selling a service built with Remotion.
           </p>
           <div class="callout warning">
-            License terms can change. This guide is not legal advice; use the
-            current official Remotion licensing page for decisions.
+            License terms can change. This guide is not legal advice; use the current official
+            Remotion licensing page for decisions.
           </div>
         </section>
 
         <footer class="footer">
           <p>
-            AI Remotion Studio documentation. This page is intentionally
-            self-contained: layout, styles, and behavior are embedded in this
-            HTML file. For repository-specific changes, cross-check
-            <a href="../README.md">README.md</a> and
-            <a href="../.env.example">.env.example</a>.
+            AI Remotion Studio documentation. This page is intentionally self-contained: layout,
+            styles, and behavior are embedded in this HTML file. For repository-specific changes,
+            cross-check
+            <a href="../README.md">README.md</a> and <a href="../.env.example">.env.example</a>.
           </p>
         </footer>
       </main>
     </div>
     <script>
-      const sections = [...document.querySelectorAll("main section[id]")];
-      const links = [...document.querySelectorAll(".sidebar a")];
+      const sections = [...document.querySelectorAll('main section[id]')];
+      const links = [...document.querySelectorAll('.sidebar a')];
 
       const setActiveLink = () => {
         const current = sections
@@ -1517,14 +1491,14 @@ pnpm build</code></pre>
           .at(-1);
         links.forEach((link) => {
           const isActive = link.hash === `#${current?.id}`;
-          link.classList.toggle("active", isActive);
-          if (isActive) link.setAttribute("aria-current", "location");
-          else link.removeAttribute("aria-current");
+          link.classList.toggle('active', isActive);
+          if (isActive) link.setAttribute('aria-current', 'location');
+          else link.removeAttribute('aria-current');
         });
       };
 
-      document.addEventListener("scroll", setActiveLink, { passive: true });
-      window.addEventListener("hashchange", setActiveLink);
+      document.addEventListener('scroll', setActiveLink, { passive: true });
+      window.addEventListener('hashchange', setActiveLink);
       setActiveLink();
     </script>
   </body>
