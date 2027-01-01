@@ -63,41 +63,6 @@ body {
     sans-serif;
 }
 
-/* Modern thin scrollbars everywhere: a slim rounded thumb that fades in on
-   hover and a fully transparent track, tinted from the theme's foreground.
-   Firefox uses scrollbar-width/scrollbar-color; Chromium and Safari use
-   the ::-webkit-scrollbar rules with a transparent border that shrinks the
-   visible thumb to a floating 4px pill. */
-* {
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in oklab, var(--foreground) 24%, transparent) transparent;
-}
-
-*::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
-}
-
-*::-webkit-scrollbar-track,
-*::-webkit-scrollbar-corner {
-  background: transparent;
-}
-
-*::-webkit-scrollbar-thumb {
-  background-color: color-mix(in oklab, var(--foreground) 22%, transparent);
-  border-radius: 9999px;
-  border: 3px solid transparent;
-  background-clip: padding-box;
-}
-
-*::-webkit-scrollbar-thumb:hover {
-  background-color: color-mix(in oklab, var(--foreground) 38%, transparent);
-}
-
-*::-webkit-scrollbar-thumb:active {
-  background-color: color-mix(in oklab, var(--primary) 55%, transparent);
-}
-
 /* Timeline editor (react-timeline-editor) theming, Kdenlive-style:
    the ruler strip is 32px and rows start right below it, so the header
    column's 32px master row aligns with the ruler. */

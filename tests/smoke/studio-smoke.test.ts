@@ -27,7 +27,10 @@ import {
 } from '@/server/jobs/queue';
 import { signPreviewToken } from '@/server/signed-url';
 import { startPreviewServer } from '@/modules/render/infrastructure/preview-server';
-import { buildActivityEntries, type OperationalEvent } from '@/modules/agent/ui/operations-panel';
+import {
+  describeOperationalEvent,
+  type OperationalEvent,
+} from '@/modules/agent/ui/operations-panel';
 import type { Actor } from '@/shared/types';
 import { env } from '@/env';
 
@@ -249,39 +252,30 @@ describe('studio smoke test: prompt → generate → preview', () => {
     expect(events.some((event) => event.type === 'agent-tool')).toBe(true);
     expect(events.some((event) => event.type === 'typecheck')).toBe(true);
 
-    const entries = buildActivityEntries(events);
-    const jobStates = new Map<string, string>();
-    for (const entry of entries) {
-      if (entry.kind === 'job') jobStates.set(entry.jobId, entry.state);
+    const statuses = new Map<string, string>();
+    for (const event of events) {
+      if (event.type === 'status' && typeof event.status === 'string') {
+        statuses.set(event.jobId, event.status);
+      }
     }
-    expect(jobStates.get(generateJobId)).toBe('ok');
-    // Every job of the project finished — nothing may be left in a live state.
-    const live = entries.filter(
-      (entry) =>
-        (entry.kind === 'job' && entry.state === 'active') ||
-        (entry.kind === 'milestone' && entry.state === 'active') ||
-        (entry.kind === 'thinking' && entry.active),
-    );
-    expect(live.map((entry) => entry.id)).toEqual([]);
-
-    // One job card per job, in its final state.
-    const jobCards = entries.filter((entry) => entry.kind === 'job');
-    expect(new Set(jobCards.map((entry) => entry.jobId)).size).toBe(jobCards.length);
+    expect(statuses.get(generateJobId)).toBe('succeeded');
+    expect(events.map(describeOperationalEvent).filter(Boolean)).toContain('Typecheck passed');
+    expect(
+      events.some(
+        (event) => event.type === 'agent-message' && describeOperationalEvent(event) === null,
+      ),
+    ).toBe(true);
   });
 
-  it('records verbose worker, command and AI activity', async () => {
+  it('records operational status and tool activity', async () => {
     const events = await projectEvents(projectId);
     const types = new Set(events.map((event) => event.type));
-    for (const type of ['worker-start', 'worker-finish', 'command', 'agent-message', 'status']) {
+    for (const type of ['agent-tool', 'typecheck', 'status']) {
       expect(types.has(type), `missing event type ${type}`).toBe(true);
     }
-    const commands = events.filter((event) => event.type === 'command');
-    expect(commands.some((event) => String(event.command).includes('tsc'))).toBe(true);
-    expect(commands.every((event) => typeof event.durationMs === 'number')).toBe(true);
-    const finish = events.find(
-      (event) => event.type === 'worker-finish' && event.jobId === generateJobId,
-    );
-    expect(finish?.status).toBe('succeeded');
+    expect(
+      events.some((event) => event.type === 'agent-tool' && describeOperationalEvent(event)),
+    ).toBe(true);
   });
 
   it('a failed job ends in an error state without a spinner', async () => {
@@ -303,17 +297,13 @@ describe('studio smoke test: prompt → generate → preview', () => {
     await drainQueue(40);
 
     const events = await projectEvents(projectId);
-    const entries = buildActivityEntries(events);
-    const states = new Map<string, string>();
-    for (const entry of entries) if (entry.kind === 'job') states.set(entry.jobId, entry.state);
-    expect(states.get(audioJobId)).toBe('error');
-
-    const live = entries.filter(
-      (entry) =>
-        (entry.kind === 'job' && entry.state === 'active') ||
-        (entry.kind === 'milestone' && entry.state === 'active'),
-    );
-    expect(live).toEqual([]);
+    const audioStatuses = events
+      .filter((event) => event.jobId === audioJobId && event.type === 'status')
+      .map((event) => event.status);
+    expect(audioStatuses).toContain('failed');
+    expect(
+      events.some((event) => event.jobId === audioJobId && describeOperationalEvent(event)),
+    ).toBe(true);
   }, 120_000);
 
   it('typechecks and bundles 3D components (three.js via @react-three/fiber)', async () => {

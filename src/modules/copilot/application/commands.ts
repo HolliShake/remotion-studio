@@ -60,14 +60,11 @@ export const selectCopilotModel =
   (deps: {
     connections: CopilotConnectionStore;
     cipher: CopilotTokenCipher;
-    /** Whether the server runs the simulated Copilot subscription. */
     simulation: { enabled: boolean };
   }) =>
   async (actor: Actor, modelId: string | null): Promise<void> => {
     const row = await deps.connections.findByUser(actor.userId);
     if (!row) {
-      // With the simulated subscription, choosing a model IS connecting: a
-      // simulated connection row is created that the runtime picks up.
       if (!deps.simulation.enabled) {
         throw new BadRequestError('Connect GitHub Copilot before choosing a model.');
       }

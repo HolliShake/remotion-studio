@@ -4,14 +4,6 @@ import { describeEffectsForPrompt } from '@/modules/effects/domain/effects-catal
 import type { FileWorkspace } from '@/modules/projects/application/ports';
 import type { StillRenderer, TypeChecker } from './ports';
 
-/** A verbose log entry for one system command the agent ran (tsc, stills…). */
-export interface AgentCommandEvent {
-  command: string;
-  durationMs: number;
-  ok: boolean;
-  error?: string;
-}
-
 /**
  * The safe tool set, defined once and mapped by each runtime adapter.
  * All paths are resolved with realpath and rejected outside the project,
@@ -22,8 +14,6 @@ export const buildAgentTools = (deps: {
   typeChecker: TypeChecker;
   stillRenderer: StillRenderer;
   context: SceneContext;
-  /** Verbose activity logging: called for every expensive tool command. */
-  onCommand?: (event: AgentCommandEvent) => Promise<void>;
 }): AgentTool[] => {
   const { workspace, typeChecker, stillRenderer, context } = deps;
   const { projectAbsPath, scene } = context;
@@ -33,25 +23,6 @@ export const buildAgentTools = (deps: {
     // Workspace methods already enforce the guards; this wrapper is the
     // single place to add cross-cutting tool behavior later.
     return fn();
-  };
-
-  /** Runs a command-shaped tool call, timed and logged for the verbose feed. */
-  const timed = async <T>(command: string, fn: () => Promise<T>): Promise<T> => {
-    if (!deps.onCommand) return fn();
-    const startedAt = Date.now();
-    try {
-      const result = await fn();
-      await deps.onCommand({ command, durationMs: Date.now() - startedAt, ok: true });
-      return result;
-    } catch (error) {
-      await deps.onCommand({
-        command,
-        durationMs: Date.now() - startedAt,
-        ok: false,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      throw error;
-    }
   };
 
   const tool = (
@@ -144,20 +115,9 @@ export const buildAgentTools = (deps: {
       'Get the scene size, fps, duration, neighboring items and mentioned assets as JSON.',
       async () => context,
     ),
-    tool(
-      'read_remotion_skill',
-      'Read an official Remotion skill Markdown file by path relative to .agents/skills.',
-      async (args) => {
-        const { path } = TOOL_SCHEMAS.read_remotion_skill.parse(args);
-        const content = await workspace.readRemotionSkillFile(projectAbsPath, path);
-        if (content === undefined) throw new Error(`Remotion skill file not found: ${path}`);
-        return content;
-      },
-    ),
     tool('typecheck_scene', 'Typecheck the scene sources; returns compiler errors.', async () => {
-      return timed(`tsc --noEmit scenes/${slug}/src`, () =>
-        typeChecker.checkScene(projectAbsPath, slug),
-      );
+      const result = await typeChecker.checkScene(projectAbsPath, slug);
+      return result;
     }),
     tool(
       'render_still',
@@ -166,14 +126,12 @@ export const buildAgentTools = (deps: {
         if (signal.aborted) throw new Error('Cancelled.');
         const { frame } = TOOL_SCHEMAS.render_still.parse(args ?? {});
         const targetFrame = frame ?? Math.floor(context.item.durationInFrames / 2);
-        const outPath = await timed(`remotion still scenes/${slug} --frame=${targetFrame}`, () =>
-          stillRenderer.renderStill({
-            projectAbsPath,
-            sceneSlug: slug,
-            sceneId: scene.id,
-            frame: targetFrame,
-          }),
-        );
+        const outPath = await stillRenderer.renderStill({
+          projectAbsPath,
+          sceneSlug: slug,
+          sceneId: scene.id,
+          frame: targetFrame,
+        });
         return { rendered: outPath, frame: targetFrame };
       },
     ),

@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { DequeuedJob } from 'liteque';
-import { job, project, scene, track, trackItem, type Job } from '@/server/db/schema';
+import { job, project, scene, type Job } from '@/server/db/schema';
 import type { Db } from '@/server/db/db';
 import type { LitequePayload } from '@/server/jobs/queue';
 import { isJobCancelledError } from '@/server/jobs/cancelled';
@@ -14,201 +14,31 @@ import {
   createVideoRenderer,
 } from '@/modules/agent/infrastructure/remotion-renderers';
 import { createAgentRuntimeFactory } from '@/modules/agent/infrastructure/runtime-factory';
-import { createSuppliedCodeRuntime } from '@/modules/agent/infrastructure/supplied-code-runtime';
 import { runAgentGenerationJob } from '@/modules/agent/application/orchestrator';
 import { runAudioGenerationJob } from '@/modules/agent/application/audio-job';
 import { createPreviewBuilder } from '@/modules/render/infrastructure/preview-builder';
-import { TrackItem } from '@/modules/timeline/domain/track-item';
 import { saveItemStateUnscoped } from '@/modules/timeline/infrastructure/track-item-repository';
 import { createCopilotConnectionStore } from '@/modules/copilot/infrastructure/copilot-connection-store';
-import {
-  SIMULATED_COPILOT_TOKEN,
-  isSimulatedCopilotConnection,
-} from '@/modules/copilot/domain/simulation';
-import { runProjectAutopilot, FINAL_SCENE_TITLE } from '@/modules/autopilot/application/autopilot';
-import { releaseItemsOfFailedJob } from '@/server/jobs/failsafe';
-import { maxJobAttempts } from '@/server/jobs/attempts';
-import { isMcpAuthoredJob } from '@/server/jobs/authored';
-import { requeueJob } from '@/server/jobs/recovery';
+import { runProjectAutopilot } from '@/modules/autopilot/application/autopilot';
 import { createProjectRepository } from '@/modules/projects/infrastructure/project-repository';
 import { createSceneRepository } from '@/modules/scenes/infrastructure/scene-repository';
 import { createTrackRepository } from '@/modules/timeline/infrastructure/track-repository';
 import { createTrackItemRepository } from '@/modules/timeline/infrastructure/track-item-repository';
 import { decryptToken, encryptToken } from '@/modules/copilot/infrastructure/copilot-token-cipher';
-import { inspectCopilotToken } from '@/modules/copilot/infrastructure/copilot-hub';
-import { createProviderModelLister } from '@/modules/ai-settings/infrastructure/provider-model-lister';
-import {
-  DEFAULT_CHEAPEST_MODEL,
-  isAutoCheapestModel,
-  pickCheapestModel,
-} from '@/modules/ai-settings/domain/model-cost';
 import { createGithubAccountStore } from '@/modules/ai-settings/infrastructure/github-account-repository';
 import { createProviderConfigStore } from '@/modules/ai-settings/infrastructure/ai-settings-repositories';
-import {
-  createTtsAudioGenerator,
-  getTtsAudioCapability,
-} from '@/modules/assets/infrastructure/audio-generator';
+import { createAudioGenerator } from '@/modules/assets/infrastructure/qvac-tts-client';
 import { createAssetRepository } from '@/modules/assets/infrastructure/asset-repository';
 import {
+  createAssetInspector,
   createAssetStore,
   createWaveformComputer,
 } from '@/modules/assets/infrastructure/asset-store';
 
 const PayloadSchema = z.object({ jobId: z.string() });
 
-/**
- * Cost-aware model resolution for the 'auto (cheapest)' setting: resolves the
- * sentinel to the concrete model with the lowest credit/token consumption
- * available to the user. Both lookups are cached (TTL) so per-job resolution
- * stays cheap, and both fall back to the provider default when they fail —
- * an auto-selection problem must never fail the generation itself.
- */
-const AUTO_MODEL_TTL_MS = 10 * 60 * 1000;
-const copilotModelCache = new Map<
-  string,
-  { models: { id: string; multiplier: number | null }[]; at: number }
->();
-const providerModelCache = new Map<string, { models: { id: string }[]; at: number }>();
-
-const resolveAutoCopilotModel = async (token: string): Promise<string | null> => {
-  const cached = copilotModelCache.get(token);
-  if (cached && Date.now() - cached.at < AUTO_MODEL_TTL_MS) {
-    return pickCheapestModel(cached.models)?.id ?? null;
-  }
-  try {
-    const inspection = await inspectCopilotToken(token);
-    const models = inspection.models.map((m) => ({ id: m.id, multiplier: m.multiplier }));
-    copilotModelCache.set(token, { models, at: Date.now() });
-    return pickCheapestModel(models)?.id ?? null;
-  } catch {
-    // Listing failed (expired token, network): let Copilot pick its default.
-    return null;
-  }
-};
-
-const resolveAutoProviderModel = async (provider: string, apiKey: string): Promise<string> => {
-  const cacheKey = `${provider}:${apiKey.length}:${apiKey.slice(-6)}`;
-  const cached = providerModelCache.get(cacheKey);
-  if (cached && Date.now() - cached.at < AUTO_MODEL_TTL_MS) {
-    return pickCheapestModel(cached.models)?.id ?? DEFAULT_CHEAPEST_MODEL[provider] ?? '';
-  }
-  try {
-    const models = await createProviderModelLister().list(
-      provider as 'anthropic' | 'openai' | 'deepseek' | 'gemini',
-      apiKey,
-    );
-    providerModelCache.set(cacheKey, { models, at: Date.now() });
-    return pickCheapestModel(models)?.id ?? DEFAULT_CHEAPEST_MODEL[provider] ?? '';
-  } catch {
-    return DEFAULT_CHEAPEST_MODEL[provider] ?? '';
-  }
-};
-
-/**
- * One resolver for every runtime-picking site: a simulated Copilot
- * connection (the offline subscription) works for any user; a real Copilot
- * connection only for GitHub-login users, per the login-method policy.
- */
-const resolveUserCopilot = async (
-  db: Db,
-  userId: string,
-): Promise<{ token: string; model: string | null } | null> => {
-  const row = await createCopilotConnectionStore(db).findByUser(userId);
-  if (!row) return null;
-  if (isSimulatedCopilotConnection(row.login)) {
-    return { token: SIMULATED_COPILOT_TOKEN, model: row.modelId };
-  }
-  const githubAccount = await createGithubAccountStore(db).findByUser(userId);
-  if (!githubAccount) return null; // credential users never use real Copilot
-  // 'auto (cheapest)' resolves to the subscription's cheapest model.
-  const model = isAutoCheapestModel(row.modelId)
-    ? await resolveAutoCopilotModel(row.decryptToken())
-    : row.modelId;
-  return { token: row.decryptToken(), model };
-};
-
 const loadJobRow = (db: Db, jobId: string): Promise<Job | undefined> =>
   db.select().from(job).where(eq(job.id, jobId)).get() as unknown as Promise<Job | undefined>;
-
-/** UUIDs of item folders referenced in a build/render error message. */
-const itemIdsInErrorMessage = (message: string): string[] => {
-  const ids = new Set<string>();
-  const pattern = /items\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/g;
-  for (const match of message.matchAll(pattern)) ids.add(match[1]!);
-  return [...ids];
-};
-
-/**
- * Best-effort scene scope (for the activity feed's filters) from a job
- * payload: the scene of an item job, or the scene of a preview job.
- */
-const scopeOfJobPayload = async (
-  db: Db,
-  payload: Record<string, unknown>,
-): Promise<{ sceneId?: string; itemId?: string }> => {
-  if (typeof payload.itemId === 'string') {
-    const itemRow = await db
-      .select({ trackId: trackItem.trackId })
-      .from(trackItem)
-      .where(eq(trackItem.id, payload.itemId))
-      .get();
-    if (!itemRow) return { itemId: payload.itemId };
-    const trackRow = await db
-      .select({ sceneId: track.sceneId })
-      .from(track)
-      .where(eq(track.id, itemRow.trackId))
-      .get();
-    return { itemId: payload.itemId, sceneId: trackRow?.sceneId };
-  }
-  if (typeof payload.sceneId === 'string') return { sceneId: payload.sceneId };
-  return {};
-};
-
-/**
- * Quarantines an item whose generated component breaks the scene build:
- * whatever its status, a component that cannot bundle must not keep the
- * whole scene's preview hostage. The item is demoted to `failed`, its
- * broken source folder is removed (git history keeps the last good
- * version) and the timeline rebuilds it as a placeholder until the user
- * regenerates it.
- */
-const quarantineBrokenItem = async (
-  deps: {
-    db: Db;
-    workspace: StudioContainer['workspace'];
-    appendEvent: (jobId: string, data: { type: string } & Record<string, unknown>) => Promise<void>;
-  },
-  jobId: string,
-  itemId: string,
-  reason: string,
-): Promise<boolean> => {
-  const { db, workspace } = deps;
-  const itemRow = await db.select().from(trackItem).where(eq(trackItem.id, itemId)).get();
-  if (!itemRow || itemRow.source !== 'prompt') return false;
-  await saveItemStateUnscoped(db, TrackItem.from(itemRow).markFailed().snapshot);
-  const trackRow = await db
-    .select({ sceneId: track.sceneId })
-    .from(track)
-    .where(eq(track.id, itemRow.trackId))
-    .get();
-  if (trackRow) {
-    const sceneRow = await db
-      .select({
-        slug: scene.slug,
-        projectId: scene.projectId,
-        projectAbsPath: project.projectAbsPath,
-      })
-      .from(scene)
-      .innerJoin(project, eq(scene.projectId, project.id))
-      .where(eq(scene.id, trackRow.sceneId))
-      .get();
-    if (sceneRow) {
-      await workspace.deleteItemFolder(sceneRow.projectAbsPath, sceneRow.slug, itemId);
-    }
-  }
-  await deps.appendEvent(jobId, { type: 'item-failed', itemId, error: reason });
-  return true;
-};
 
 /**
  * The worker's job dispatcher. It reuses the same handlers as the web app;
@@ -216,7 +46,6 @@ const quarantineBrokenItem = async (
  */
 export const createRunJob = (container: StudioContainer) => {
   const db = container.db;
-  const audioGeneration = getTtsAudioCapability();
 
   const dispatch = async (
     row: Job,
@@ -237,103 +66,16 @@ export const createRunJob = (container: StudioContainer) => {
           .where(eq(scene.id, sceneId))
           .get();
         if (!sceneRow) throw new Error('The scene no longer exists.');
-        const slug = sceneRow.scene.slug;
-        const buildScene = async (): Promise<void> => {
-          const startedAt = Date.now();
-          const command = `esbuild bundle scenes/${slug} -> .preview/${sceneId}`;
-          try {
-            await createPreviewBuilder().build(
-              {
-                sceneId: sceneRow.scene.id,
-                projectId: sceneRow.scene.projectId,
-                projectAbsPath: sceneRow.projectAbsPath,
-                slug,
-                fps: sceneRow.scene.fps,
-                width: sceneRow.scene.width,
-                height: sceneRow.scene.height,
-                durationInFrames: sceneRow.scene.durationInFrames,
-              },
-              async (message) => emit({ type: 'build-progress', message, sceneId }),
-            );
-            await emit({
-              type: 'command',
-              command,
-              durationMs: Date.now() - startedAt,
-              ok: true,
-              sceneId,
-            });
-          } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            await emit({
-              type: 'command',
-              command,
-              durationMs: Date.now() - startedAt,
-              ok: false,
-              error: message,
-              sceneId,
-            });
-            throw error;
-          }
-        };
-        await emit({ type: 'build', message: 'Building the preview bundle.', sceneId });
-        try {
-          await buildScene();
-        } catch (firstError) {
-          // Self-repair 1: the timeline may be stale or hand-broken — rebuild
-          // it from the database (the source of truth) and try again.
-          const firstMessage =
-            firstError instanceof Error ? firstError.message : String(firstError);
-          await emit({
-            type: 'build-repair',
-            message: `The preview build failed; recompiling the timeline from the database and retrying. (${firstMessage.split('\n')[0]})`,
-            sceneId,
-          });
-          const recompiled = await container.timeline.compile(sceneId, { enqueuePreview: false });
-          if (recompiled.isErr()) {
-            throw new Error(
-              `The preview repair could not recompile the timeline: ${recompiled.error.message}`,
-            );
-          }
-          try {
-            await buildScene();
-          } catch (secondError) {
-            // Self-repair 2: one broken item component must not hold the
-            // whole scene hostage — quarantine it (placeholder until
-            // regenerated) and rebuild so the scene keeps playing.
-            const secondMessage =
-              secondError instanceof Error ? secondError.message : String(secondError);
-            const brokenItemIds = itemIdsInErrorMessage(secondMessage);
-            if (brokenItemIds.length === 0) throw secondError;
-            await emit({
-              type: 'build-repair',
-              message: `A generated component breaks the bundle — quarantining ${brokenItemIds.length} item(s) and rebuilding without them.`,
-              sceneId,
-            });
-            for (const itemId of brokenItemIds) {
-              await quarantineBrokenItem(
-                {
-                  db,
-                  workspace: container.workspace,
-                  appendEvent: (jobId, data) => container.events.append(jobId, data),
-                },
-                row.id,
-                itemId,
-                'Its component failed to bundle and was quarantined; regenerate the item.',
-              );
-            }
-            const rebuilt = await container.timeline.compile(sceneId, { enqueuePreview: false });
-            if (rebuilt.isErr()) {
-              throw new Error(
-                `The preview repair could not recompile the timeline: ${rebuilt.error.message}`,
-              );
-            }
-            await buildScene();
-          }
-        }
-        await emit({
-          type: 'build-complete',
-          message: `Preview bundle ready · ${sceneRow.scene.title}`,
-          sceneId,
+        await emit({ type: 'build', message: 'Building the preview bundle.' });
+        await createPreviewBuilder().build({
+          sceneId: sceneRow.scene.id,
+          projectId: sceneRow.scene.projectId,
+          projectAbsPath: sceneRow.projectAbsPath,
+          slug: sceneRow.scene.slug,
+          fps: sceneRow.scene.fps,
+          width: sceneRow.scene.width,
+          height: sceneRow.scene.height,
+          durationInFrames: sceneRow.scene.durationInFrames,
         });
         return;
       }
@@ -344,24 +86,6 @@ export const createRunJob = (container: StudioContainer) => {
         const emitProgress = (value: number) => {
           void emit({ type: 'render-progress', value: Math.round(value * 100) });
         };
-        /** Renders with a timed command log entry for the verbose feed. */
-        const renderWithLog = async <T>(command: string, fn: () => Promise<T>): Promise<T> => {
-          const startedAt = Date.now();
-          try {
-            const result = await fn();
-            await emit({ type: 'command', command, durationMs: Date.now() - startedAt, ok: true });
-            return result;
-          } catch (error) {
-            await emit({
-              type: 'command',
-              command,
-              durationMs: Date.now() - startedAt,
-              ok: false,
-              error: error instanceof Error ? error.message : String(error),
-            });
-            throw error;
-          }
-        };
 
         if (scope === 'scene') {
           const sceneId = z.string().parse(payload.sceneId);
@@ -370,40 +94,12 @@ export const createRunJob = (container: StudioContainer) => {
           await emit({
             type: 'render-start',
             message: `Rendering scene "${sceneRow.scene.title}".`,
-            sceneId,
           });
-          const command = `remotion render scenes/${sceneRow.scene.slug} --codec=h264`;
-          const renderOnce = () =>
-            renderWithLog(command, () =>
-              renderer.renderScene({
-                projectAbsPath: sceneRow.projectAbsPath,
-                scene: toSceneInput(sceneRow.scene, sceneRow.projectAbsPath),
-                onProgress: emitProgress,
-              }),
-            );
-          let output: string;
-          try {
-            output = await renderOnce();
-          } catch (error) {
-            // Self-repair: a stale or broken timeline is the most common
-            // render failure — recompile from the database and retry once.
-            await emit({
-              type: 'render-repair',
-              message: `The render failed; recompiling the timeline and retrying once. (${
-                (error instanceof Error ? error.message : String(error)).split('\n')[0]
-              })`,
-              sceneId,
-            });
-            const recompiled = await container.timeline.compile(sceneId, {
-              enqueuePreview: false,
-            });
-            if (recompiled.isErr()) {
-              throw new Error(
-                `The render repair could not recompile the timeline: ${recompiled.error.message}`,
-              );
-            }
-            output = await renderOnce();
-          }
+          const output = await renderer.renderScene({
+            projectAbsPath: sceneRow.projectAbsPath,
+            scene: toSceneInput(sceneRow.scene, sceneRow.projectAbsPath),
+            onProgress: emitProgress,
+          });
           await emit({ type: 'render-done', output, fileName: pathBaseName(output) });
           return;
         }
@@ -411,97 +107,42 @@ export const createRunJob = (container: StudioContainer) => {
         const projectId = z.string().parse(payload.projectId);
         const projectRow = await db.select().from(project).where(eq(project.id, projectId)).get();
         if (!projectRow) throw new Error('The project no longer exists.');
-        const allScenes = (
+        const scenes = (
           await db.select().from(scene).where(eq(scene.projectId, projectId)).all()
         ).sort((a, b) => a.position - b.position);
-        // The Final Cut already holds every scene in order: exporting the
-        // other scenes as well would play the whole project twice.
-        const finalCut = allScenes.find((row) => row.title === FINAL_SCENE_TITLE);
-        const scenes = finalCut ? [finalCut] : allScenes;
-        if (scenes.length === 0) throw new Error('The project has no scenes to export.');
-        await emit({
-          type: 'render-start',
-          message: finalCut ? 'Exporting the Final Cut.' : `Exporting ${scenes.length} scenes.`,
+        await emit({ type: 'render-start', message: `Exporting ${scenes.length} scenes.` });
+        const output = await renderer.renderProject({
+          projectAbsPath: projectRow.projectAbsPath,
+          scenes: scenes.map((sceneRow) => toSceneInput(sceneRow, projectRow.projectAbsPath)),
+          onProgress: emitProgress,
         });
-        const command = `remotion render project (${scenes.length} scene${scenes.length === 1 ? '' : 's'}) --codec=h264`;
-        const renderOnce = () =>
-          renderWithLog(command, () =>
-            renderer.renderProject({
-              projectAbsPath: projectRow.projectAbsPath,
-              scenes: scenes.map((sceneRow) => toSceneInput(sceneRow, projectRow.projectAbsPath)),
-              onProgress: emitProgress,
-            }),
-          );
-        let output: string;
-        try {
-          output = await renderOnce();
-        } catch (error) {
-          await emit({
-            type: 'render-repair',
-            message: `The export failed; recompiling every timeline and retrying once. (${
-              (error instanceof Error ? error.message : String(error)).split('\n')[0]
-            })`,
-          });
-          for (const sceneRow of scenes) {
-            const recompiled = await container.timeline.compile(sceneRow.id, {
-              enqueuePreview: false,
-            });
-            if (recompiled.isErr()) {
-              throw new Error(
-                `The export repair could not recompile scene ${sceneRow.slug}: ${recompiled.error.message}`,
-              );
-            }
-          }
-          output = await renderOnce();
-        }
         await emit({ type: 'render-done', output, fileName: pathBaseName(output) });
-        return;
-      }
-
-      case 'still': {
-        // One preview frame, rendered by the worker like every other bundle
-        // job so the web app never loads the bundler.
-        const sceneId = z.string().parse(payload.sceneId);
-        const sceneRow = await loadSceneWithProject(db, sceneId);
-        if (!sceneRow) throw new Error('The scene no longer exists.');
-        const frame = z.number().int().min(0).optional().parse(payload.frame);
-        const target = Math.min(
-          frame ?? Math.floor(sceneRow.scene.durationInFrames / 2),
-          sceneRow.scene.durationInFrames - 1,
-        );
-        await emit({
-          type: 'render-start',
-          message: `Rendering a still of "${sceneRow.scene.title}" at frame ${target}.`,
-          sceneId,
-        });
-        const output = await createStillRenderer().renderStill({
-          projectAbsPath: sceneRow.projectAbsPath,
-          sceneSlug: sceneRow.scene.slug,
-          sceneId: sceneRow.scene.id,
-          frame: target,
-        });
-        await emit({ type: 'still-done', output, fileName: pathBaseName(output), frame: target });
         return;
       }
 
       case 'agent': {
         const itemId = z.string().parse(payload.itemId);
         // Login-method policy: Copilot only for GitHub-login users (their
-        // OAuth token synced at sign-in) — or the simulated subscription
-        // any user opted into; custom provider keys for the rest.
+        // OAuth token synced at sign-in); custom provider keys for the rest.
+        const copilotStore = createCopilotConnectionStore(db);
+        const githubStore = createGithubAccountStore(db);
         const providerStore = createProviderConfigStore(db, {
           encrypt: encryptToken,
           decrypt: decryptToken,
         });
-        const resolveCopilot = (userId: string) => resolveUserCopilot(db, userId);
+        const resolveCopilot = async (
+          userId: string,
+        ): Promise<{ token: string; model: string | null } | null> => {
+          const githubAccount = await githubStore.findByUser(userId);
+          if (!githubAccount) return null; // credential users never use Copilot
+          const row = await copilotStore.findByUser(userId);
+          return row ? { token: row.decryptToken(), model: row.modelId } : null;
+        };
         const resolveProvider = async (userId: string) => {
           const row = await providerStore.findByUser(userId);
-          if (!row) return null;
-          const apiKey = row.decryptKey();
-          const model = isAutoCheapestModel(row.model)
-            ? await resolveAutoProviderModel(row.provider, apiKey)
-            : row.model;
-          return { provider: row.provider, apiKey, model: model ?? row.model ?? '' };
+          return row
+            ? { provider: row.provider, apiKey: row.decryptKey(), model: row.model ?? '' }
+            : null;
         };
         await runAgentGenerationJob({
           contextLoader: createSceneContextLoader(db),
@@ -510,12 +151,7 @@ export const createRunJob = (container: StudioContainer) => {
           stillRenderer: createStillRenderer(),
           timeline: container.timeline,
           saveItemState: (item) => saveItemStateUnscoped(db, item),
-          audioGeneration,
-          // Code authored over MCP is verified, not written: no model runs.
-          createAgentRuntime:
-            payload.author === 'mcp'
-              ? () => createSuppliedCodeRuntime()
-              : createAgentRuntimeFactory({ resolveCopilot, resolveProvider }),
+          createAgentRuntime: createAgentRuntimeFactory({ resolveCopilot, resolveProvider }),
         })({
           jobId: row.id,
           itemId,
@@ -546,25 +182,27 @@ export const createRunJob = (container: StudioContainer) => {
           workspace: container.workspace,
           queue: container.queue,
           createScene: container.commands.createScene,
-          updateScene: container.commands.updateScene,
           createTrackItem: container.commands.createTrackItem,
-          deleteTrackItem: container.commands.deleteTrackItem,
-          audioGeneration,
           resolveRuntime: async (userId: string) => {
+            const copilotStore = createCopilotConnectionStore(db);
+            const githubStore = createGithubAccountStore(db);
             const providerStore = createProviderConfigStore(db, {
               encrypt: encryptToken,
               decrypt: decryptToken,
             });
+            const resolveCopilot = async () => {
+              const githubAccount = await githubStore.findByUser(userId);
+              if (!githubAccount) return null;
+              const conn = await copilotStore.findByUser(userId);
+              return conn ? { token: conn.decryptToken(), model: conn.modelId } : null;
+            };
             const factory = createAgentRuntimeFactory({
-              resolveCopilot: () => resolveUserCopilot(db, userId),
+              resolveCopilot,
               resolveProvider: async () => {
                 const row = await providerStore.findByUser(userId);
-                if (!row) return null;
-                const apiKey = row.decryptKey();
-                const model = isAutoCheapestModel(row.model)
-                  ? await resolveAutoProviderModel(row.provider, apiKey)
-                  : row.model;
-                return { provider: row.provider, apiKey, model: model ?? row.model ?? '' };
+                return row
+                  ? { provider: row.provider, apiKey: row.decryptKey(), model: row.model ?? '' }
+                  : null;
               },
             });
             return factory(userId);
@@ -579,10 +217,12 @@ export const createRunJob = (container: StudioContainer) => {
         const itemId = z.string().parse(payload.itemId);
         await runAudioGenerationJob({
           contextLoader: createSceneContextLoader(db),
-          audioGenerator: createTtsAudioGenerator(),
+          audioGenerator: createAudioGenerator(),
           waveform: createWaveformComputer(),
+          inspector: createAssetInspector(),
           assets: createAssetRepository(db),
           store: createAssetStore(),
+          items: createTrackItemRepository(db),
           timeline: container.timeline,
           workspace: container.workspace,
           saveItemState: (item) => saveItemStateUnscoped(db, item),
@@ -603,10 +243,6 @@ export const createRunJob = (container: StudioContainer) => {
     const parsed = PayloadSchema.safeParse(dequeued.data);
     if (!parsed.success) {
       logger.error({ data: dequeued.data }, 'job with invalid payload');
-      const badJobId = (dequeued.data as { jobId?: unknown } | undefined)?.jobId;
-      if (typeof badJobId === 'string') {
-        await container.events.setStatus(badJobId, 'failed', 'The job payload was invalid.');
-      }
       return;
     }
     const row = await loadJobRow(db, parsed.data.jobId);
@@ -614,39 +250,16 @@ export const createRunJob = (container: StudioContainer) => {
       logger.warn({ jobId: parsed.data.jobId }, 'job row missing; skipping');
       return;
     }
-    if (row.status !== 'queued') {
-      // Cancelled before it ran, already finished, or a duplicate queue entry
-      // (recovery re-ensures entries idempotently): its item would hang in
-      // `generating` forever, so release it.
-      if (row.status === 'cancelled') {
-        await releaseItemsOfFailedJob(
-          { db, appendEvent: (jobId, data) => container.events.append(jobId, data) },
-          row.id,
-          row.kind,
-          row.payload,
-          'The job was cancelled before it ran.',
-        );
-      }
-      logger.debug({ jobId: row.id, status: row.status }, 'skipping job entry; not queued');
-      return;
-    }
+    if (row.status === 'cancelled') return;
 
     const emit = (data: { type: string } & Record<string, unknown>) =>
       container.events.append(row.id, data);
 
-    // Verbose worker log: this run's scope (for the activity feed filters)
-    // and duration, bookended by worker-start / worker-finish events.
-    const claimedAt = Date.now();
-    const scope = await scopeOfJobPayload(db, (row.payload ?? {}) as Record<string, unknown>);
-    const attempt = await container.events.startAttempt(row.id);
-    await emit({
-      type: 'worker-start',
-      kind: row.kind,
-      attempt,
-      maxAttempts: maxJobAttempts(),
-      ...scope,
-    });
-    await emit({ type: 'status', status: 'running', attempt, maxAttempts: maxJobAttempts() });
+    await db
+      .update(job)
+      .set({ status: 'running', attempts: row.attempts + 1, updatedAt: new Date() })
+      .where(eq(job.id, row.id));
+    await emit({ type: 'status', status: 'running' });
 
     const cancelController = new AbortController();
     const cancelTimer = setInterval(() => {
@@ -663,91 +276,21 @@ export const createRunJob = (container: StudioContainer) => {
       if (signal.aborted && (await isCancelled())) {
         await container.events.setStatus(row.id, 'cancelled');
         await emit({ type: 'status', status: 'cancelled' });
-        await emit({
-          type: 'worker-finish',
-          kind: row.kind,
-          status: 'cancelled',
-          durationMs: Date.now() - claimedAt,
-          ...scope,
-        });
         return;
       }
       await container.events.setStatus(row.id, 'succeeded');
       await emit({ type: 'status', status: 'succeeded' });
-      await emit({
-        type: 'worker-finish',
-        kind: row.kind,
-        status: 'succeeded',
-        durationMs: Date.now() - claimedAt,
-        ...scope,
-      });
     } catch (error) {
       clearInterval(cancelTimer);
       if (isJobCancelledError(error) || signal.aborted) {
         await container.events.setStatus(row.id, 'cancelled');
         await emit({ type: 'status', status: 'cancelled' });
-        await emit({
-          type: 'worker-finish',
-          kind: row.kind,
-          status: 'cancelled',
-          durationMs: Date.now() - claimedAt,
-          ...scope,
-        });
-        await releaseItemsOfFailedJob(
-          { db, appendEvent: (jobId, data) => container.events.append(jobId, data) },
-          row.id,
-          row.kind,
-          row.payload,
-          'The job was cancelled while it was running.',
-        );
         return;
       }
       const message = error instanceof Error ? error.message : String(error);
-      logger.error({ jobId: row.id, error: message, attempt }, 'job failed');
+      logger.error({ jobId: row.id, error: message }, 'job failed');
       await container.events.setStatus(row.id, 'failed', message);
-      await emit({ type: 'status', status: 'failed', error: message, attempt });
-      await emit({
-        type: 'worker-finish',
-        kind: row.kind,
-        status: 'failed',
-        durationMs: Date.now() - claimedAt,
-        ...scope,
-      });
-      // Failsafe: whatever crashed, the item must not hang in `generating`.
-      await releaseItemsOfFailedJob(
-        { db, appendEvent: (jobId, data) => container.events.append(jobId, data) },
-        row.id,
-        row.kind,
-        row.payload,
-        message,
-      );
-      // Code authored over MCP cannot change between attempts (the rollback
-      // removed it, and the client resubmits a fixed version): fail once.
-      if (isMcpAuthoredJob(row)) {
-        logger.info(
-          { jobId: row.id },
-          'MCP-authored clip failed verification; waiting for a resubmission',
-        );
-        return;
-      }
-      // Failed jobs continue — a short delay, then one more attempt. Jobs
-      // that keep failing are quarantined as poison pills by the attempt cap
-      // (see recovery.ts), so one bad job can never block the queue.
-      const outcome = await requeueJob(
-        {
-          db,
-          appendEvent: (jobId, data) => container.events.append(jobId, data),
-          log: (message2, data) => logger.warn(data ?? {}, message2),
-        },
-        { ...row, attempts: attempt },
-        message,
-        2000,
-      );
-      if (outcome === 'poison-pill') {
-        logger.warn({ jobId: row.id, attempts: attempt }, 'job quarantined as poison pill');
-      } else if (outcome === 'requeued') {
-        logger.info({ jobId: row.id, attempts: attempt }, 'job requeued for another attempt');
-      }
+      await emit({ type: 'status', status: 'failed', error: message });
     }
   };
 };

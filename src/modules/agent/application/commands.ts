@@ -6,14 +6,7 @@ import { TrackItem } from '@/modules/timeline/domain/track-item';
 import type { TrackItemRepository } from '@/modules/timeline/application/ports';
 import type { JobQueue } from '@/server/jobs/queue';
 
-/**
- * Who wrote the item's component. `model` (the default) lets the owner's
- * agent runtime write it; `mcp` means an external MCP client supplied the
- * code (see `write_item_code`) and the job only verifies it.
- */
-export type ItemCodeAuthor = 'model' | 'mcp';
-
-export type GenerateItemCommand = { itemId: string; author?: ItemCodeAuthor };
+export type GenerateItemCommand = { itemId: string };
 
 /**
  * Queue a job and set the item to `generating`. Audio-track prompt items
@@ -31,25 +24,13 @@ export const queueGenerateItem =
       if (loaded.item.status === 'generating') {
         return err(new InvalidOperationError('This item is already generating.'));
       }
-      const author: ItemCodeAuthor = cmd.author ?? 'model';
-      if (author === 'mcp' && loaded.trackType !== 'video') {
-        return err(
-          new InvalidOperationError(
-            'Only video items take authored code; audio items are generated.',
-          ),
-        );
-      }
       const kind = loaded.trackType === 'audio' ? 'audio' : 'agent';
       const marked = TrackItem.from(loaded.item).markGenerating();
       await deps.items.save(marked.snapshot);
       const job = await deps.queue.enqueue({
         projectId: loaded.projectId,
         kind,
-        payload: {
-          itemId: loaded.item.id,
-          sceneId: loaded.sceneId,
-          ...(kind === 'agent' && author === 'mcp' ? { author } : {}),
-        },
+        payload: { itemId: loaded.item.id, sceneId: loaded.sceneId },
       });
       return ok(job);
     } catch (error) {

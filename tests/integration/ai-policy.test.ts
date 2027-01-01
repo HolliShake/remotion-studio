@@ -2,8 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { createDatabase, type StudioDatabase } from '@/server/db/db';
 import { account, user } from '@/server/db/schema';
-import { type StudioContainer } from '@/server/container';
-import { createTestContainer } from '../helpers/remotion-skills';
+import { createContainer, type StudioContainer } from '@/server/container';
 import { createProjectRepository } from '@/modules/projects/infrastructure/project-repository';
 import { createSceneRepository } from '@/modules/scenes/infrastructure/scene-repository';
 import { createTrackRepository } from '@/modules/timeline/infrastructure/track-repository';
@@ -13,7 +12,11 @@ import { saveProviderConfig } from '@/modules/ai-settings/application/commands';
 import { encryptToken, decryptToken } from '@/modules/copilot/infrastructure/copilot-token-cipher';
 import { createAgentRuntimeFactory } from '@/modules/agent/infrastructure/runtime-factory';
 import { generateMcpToken } from '@/modules/ai-settings/infrastructure/ai-settings-repositories';
-import { parsePlan, runProjectAutopilot } from '@/modules/autopilot/application/autopilot';
+import {
+  parsePlan,
+  queueProjectAutopilot,
+  runProjectAutopilot,
+} from '@/modules/autopilot/application/autopilot';
 import { createStudioMcpServer } from '@/modules/mcp/server/studio-mcp-server';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -31,7 +34,7 @@ const fakeInspector = (login = 'octocat'): CopilotTokenInspector => ({
 
 beforeAll(async () => {
   database = createDatabase(process.env.DATABASE_PATH!);
-  container = createTestContainer(database.db);
+  container = createContainer(database.db);
   await database.db
     .insert(user)
     .values({
@@ -225,10 +228,7 @@ describe('project autopilot', () => {
       workspace: container.workspace,
       queue: container.queue,
       createScene: container.commands.createScene,
-      updateScene: container.commands.updateScene,
       createTrackItem: container.commands.createTrackItem,
-      deleteTrackItem: container.commands.deleteTrackItem,
-      audioGeneration: { available: true, provider: 'test-local-tts' },
       resolveRuntime: async () => planRuntime({ ...validPlan }),
     });
     const result = await autopilot.execute(
@@ -239,35 +239,18 @@ describe('project autopilot', () => {
     );
     expect(result.isOk()).toBe(true);
 
-    // Both planned scenes exist with their items, plus the final cut.
+    // Both planned scenes exist with their items.
     const scenes = await container.queries.listScenes(actor, projectId);
-    expect(scenes.map((s) => s.title).sort()).toEqual(['Final Cut', 'Opening', 'Product']);
+    expect(scenes.map((s) => s.title).sort()).toEqual(['Opening', 'Product']);
     for (const scene of scenes) {
       const timeline = await container.queries.getSceneTimeline(actor, scene.id);
       expect(timeline.tracks.flatMap((t) => t.items).length).toBeGreaterThan(0);
     }
 
-    // The final cut holds every content scene as a scene-reference clip,
-    // back to back — the project's final renderable output.
-    const finalCut = scenes.find((s) => s.title === 'Final Cut');
-    expect(finalCut).toBeDefined();
-    const finalTimeline = await container.queries.getSceneTimeline(actor, finalCut!.id);
-    const refs = finalTimeline.tracks
-      .find((t) => t.type === 'video')!
-      .items.filter((item) => item.refSceneId !== null)
-      .sort((a, b) => a.startFrame - b.startFrame);
-    expect(refs).toHaveLength(2);
-    expect(refs[0]!.startFrame).toBe(0);
-    expect(refs[1]!.startFrame).toBe(refs[0]!.durationInFrames);
-    const contentDurations = scenes
-      .filter((s) => s.title !== 'Final Cut')
-      .reduce((sum, s) => sum + s.durationInFrames, 0);
-    expect(finalCut!.durationInFrames).toBe(contentDurations);
-
     // Generation jobs are queued for every prompt item.
     const jobs = await container.queries.listJobs(actor, projectId, 50);
-    expect(jobs.filter((j) => j.kind === 'agent')).toHaveLength(2);
-    expect(jobs.filter((j) => j.kind === 'audio')).toHaveLength(1);
+    const agentJobs = jobs.filter((j) => j.kind === 'agent');
+    expect(agentJobs.length).toBe(3);
 
     // memory.md keeps the agent's notes for the next run.
     const project = await container.queries.getProject(actor, projectId);
@@ -289,59 +272,6 @@ describe('project autopilot', () => {
     ).toThrow();
     expect(() => parsePlan('no json here')).toThrow();
   });
-
-  it('rejects label-only item prompts with an actionable error', () => {
-    const labelOnly = {
-      scenes: [
-        {
-          title: 'Intro',
-          durationInFrames: 150,
-          items: [{ trackType: 'video', prompt: 'Intro', startFrame: 0, durationInFrames: 150 }],
-        },
-      ],
-    };
-    expect(() => parsePlan(JSON.stringify(labelOnly))).toThrow(/bare label/);
-    expect(
-      parsePlan(
-        JSON.stringify({
-          ...labelOnly,
-          scenes: [
-            {
-              ...labelOnly.scenes[0]!,
-              items: [
-                {
-                  trackType: 'audio',
-                  prompt: 'Hi.',
-                  startFrame: 0,
-                  durationInFrames: 150,
-                },
-              ],
-            },
-          ],
-        }),
-      ).scenes[0]!.items[0]!.prompt,
-    ).toBe('Hi.');
-    expect(() =>
-      parsePlan(
-        JSON.stringify({
-          ...labelOnly,
-          scenes: [
-            {
-              ...labelOnly.scenes[0]!,
-              items: [
-                {
-                  trackType: 'audio',
-                  prompt: ' ',
-                  startFrame: 0,
-                  durationInFrames: 150,
-                },
-              ],
-            },
-          ],
-        }),
-      ),
-    ).toThrow();
-  });
 });
 
 const validPlan = {
@@ -351,19 +281,8 @@ const validPlan = {
       description: 'Neon logo',
       durationInFrames: 150,
       items: [
-        {
-          trackType: 'video',
-          prompt:
-            'Neon wireframe logo reveal: the word PULSE draws itself in magenta over cyan trails, springs to solid white, settles with a soft bloom.',
-          startFrame: 0,
-          durationInFrames: 150,
-        },
-        {
-          trackType: 'audio',
-          prompt: 'The future starts now.',
-          startFrame: 0,
-          durationInFrames: 150,
-        },
+        { trackType: 'video', prompt: 'Neon logo reveal', startFrame: 0, durationInFrames: 150 },
+        { trackType: 'audio', prompt: 'Rising synth bed', startFrame: 0, durationInFrames: 150 },
       ],
     },
     {
@@ -371,13 +290,7 @@ const validPlan = {
       description: 'Product beauty shot',
       durationInFrames: 150,
       items: [
-        {
-          trackType: 'video',
-          prompt:
-            'Product on a dark pedestal, magenta rim light sweeps across the body, slow orbit, specular glints synced to the beat.',
-          startFrame: 0,
-          durationInFrames: 150,
-        },
+        { trackType: 'video', prompt: 'Product on pedestal', startFrame: 0, durationInFrames: 150 },
       ],
     },
   ],
@@ -400,58 +313,6 @@ describe('built-in MCP server', () => {
         'get_project',
         'create_project',
         'update_project_prompt',
-        'update_project',
-        'delete_project',
-        'get_scene',
-        'update_scene',
-        'delete_scene',
-        'list_scene_files',
-        'read_scene_file',
-        'update_item',
-        'update_item_effects',
-        'update_item_settings',
-        'delete_item',
-        'update_track',
-        'list_effects',
-        'upload_asset',
-        'delete_asset',
-        'write_item_code',
-        'render_still',
-        'get_still',
-        'assemble_final_cut',
-        'wait_for_job',
-        'cancel_job',
-        'recover_jobs',
-        'render_scene',
-        'render_project',
-        'get_render',
-        'download_render',
-        'update_project',
-        'delete_project',
-        'get_scene',
-        'update_scene',
-        'delete_scene',
-        'list_scene_files',
-        'read_scene_file',
-        'update_item',
-        'update_item_effects',
-        'update_item_settings',
-        'delete_item',
-        'update_track',
-        'list_effects',
-        'upload_asset',
-        'delete_asset',
-        'write_item_code',
-        'render_still',
-        'get_still',
-        'assemble_final_cut',
-        'wait_for_job',
-        'cancel_job',
-        'recover_jobs',
-        'render_scene',
-        'render_project',
-        'get_render',
-        'download_render',
         'read_memory',
         'write_memory',
         'create_scene',
@@ -493,34 +354,6 @@ describe('built-in MCP server', () => {
       arguments: { projectId: 'does-not-exist' },
     });
     expect(unknown.isError).toBe(true);
-
-    const scene = await client.callTool({
-      name: 'create_scene',
-      arguments: { projectId: mcpProjectId, title: 'MCP Scene', durationInFrames: 300 },
-    });
-    const sceneText = (scene.content as { type: string; text: string }[])[0]?.text ?? '';
-    const { sceneId } = JSON.parse(sceneText) as { sceneId: string };
-
-    // A bare label is refused with guidance, not stored as an empty clip.
-    const labelOnly = await client.callTool({
-      name: 'create_track_item',
-      arguments: { sceneId, trackType: 'video', prompt: 'Intro' },
-    });
-    expect(labelOnly.isError).toBe(true);
-    expect((labelOnly.content as { type: string; text: string }[])[0]?.text).toMatch(
-      /bare label, not a creative brief/,
-    );
-
-    const briefed = await client.callTool({
-      name: 'create_track_item',
-      arguments: {
-        sceneId,
-        trackType: 'video',
-        prompt:
-          'Bold opening title: the words MADE OVER MCP slide in from the left with spring easing, cyan on near-black, subtle grain, holds center.',
-      },
-    });
-    expect(briefed.isError).toBeFalsy();
 
     await client.close();
   });

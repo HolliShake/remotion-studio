@@ -98,9 +98,6 @@ export const createTimelineService = (deps: {
     compiling: Set<string>,
   ): Promise<Result<void, DomainError>> => {
     const { scene: parentScene, projectAbsPath } = loaded;
-    // Self-repair: a scene row without its folder on disk (deleted, partial
-    // restore, crashed scaffold) is restored from git — or re-scaffolded —
-    // before compiling, so the compiler never crashes on a missing src/.
     await workspace.ensureSceneSources(projectAbsPath, parentScene);
     const tracks = await db
       .select()
@@ -139,26 +136,6 @@ export const createTimelineService = (deps: {
         item.id,
         await workspace.itemEntryFileExists(projectAbsPath, parentScene.slug, item.id),
       );
-    }
-
-    // A `ready` item whose component file is gone is an inconsistent state
-    // (e.g. a workspace rollback raced an earlier generation). Never render
-    // a misleading "Ready" placeholder: demote the item to `stale` so the
-    // timeline says what is true and the UI asks for a regeneration.
-    const missingEntryItems = sceneItems.filter(
-      (item) =>
-        item.source === 'prompt' && item.status === 'ready' && entryExists.get(item.id) === false,
-    );
-    for (const item of missingEntryItems) {
-      entryExists.set(item.id, false);
-      await db
-        .update(trackItem)
-        .set({ status: 'stale', updatedAt: new Date() })
-        .where(eq(trackItem.id, item.id))
-        .catch(() => undefined);
-      // The in-memory row follows, so this compile's placeholder already
-      // tells the truth ("Stale — regenerate") instead of "Ready".
-      item.status = 'stale';
     }
 
     const identifier = (prefix: string, id: string) => `${prefix}_${id.replace(/-/g, '_')}`;
@@ -380,23 +357,6 @@ export const createTimelineService = (deps: {
       timeline,
     );
     await workspace.writeGeneratedSceneFile(projectAbsPath, parentScene.slug, 'Root.tsx', root);
-
-    // The project Root is one Remotion entry that holds every scene as a
-    // composition view; re-register all of the project's scenes now that
-    // this scene's timeline is on disk.
-    const projectScenes = await db
-      .select({
-        id: scene.id,
-        slug: scene.slug,
-        durationInFrames: scene.durationInFrames,
-        fps: scene.fps,
-        width: scene.width,
-        height: scene.height,
-      })
-      .from(scene)
-      .where(eq(scene.projectId, loaded.projectId))
-      .orderBy(asc(scene.position));
-    await workspace.writeProjectRoot(projectAbsPath, projectScenes);
     return ok();
   };
 
@@ -422,21 +382,18 @@ export const createTimelineService = (deps: {
       ]);
     },
 
-    async compile(sceneId, options): Promise<Result<void, DomainError>> {
+    async compile(sceneId): Promise<Result<void, DomainError>> {
       try {
         const loaded = await loadScene(sceneId);
         if (!loaded) return err(new NotFoundError('scene'));
         const result = await compileScene(loaded, 0, new Set());
         if (result.isErr()) return result;
-        // The preview iframe is rebuilt by the worker for every change —
-        // unless the caller is the preview job itself (self-repair).
-        if (options?.enqueuePreview !== false) {
-          await queue.enqueue({
-            projectId: loaded.projectId,
-            kind: 'preview',
-            payload: { sceneId },
-          });
-        }
+        // The preview iframe is rebuilt by the worker for every change.
+        await queue.enqueue({
+          projectId: loaded.projectId,
+          kind: 'preview',
+          payload: { sceneId },
+        });
         return ok();
       } catch (error) {
         return err(error as DomainError);

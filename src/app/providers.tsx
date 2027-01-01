@@ -8,13 +8,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
     () =>
       new QueryClient({
         defaultOptions: {
-          queries: {
-            staleTime: 5_000,
-            retry: 1,
-            // Coming back to the tab refetches stale data: the studio heals
-            // itself even if an event was missed (sleeping tab, SSE gap).
-            refetchOnWindowFocus: true,
-          },
+          queries: { staleTime: 5_000, retry: 1, refetchOnWindowFocus: false },
         },
       }),
   );

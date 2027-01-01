@@ -24,7 +24,6 @@ import type {
   AiSettingsDTO,
   ProviderModelDTO,
 } from '@/modules/ai-settings/domain/ai-settings';
-import { AUTO_CHEAPEST_MODEL, isAutoCheapestModel } from '@/modules/ai-settings/domain/model-cost';
 import type { CopilotModelDTO } from '@/modules/copilot/domain/copilot';
 
 const PROVIDER_LABELS: Record<AiProvider, string> = {
@@ -37,14 +36,10 @@ const PROVIDER_LABELS: Record<AiProvider, string> = {
 const buttonLabel = (settings: AiSettingsDTO | undefined): string => {
   if (!settings) return 'AI settings';
   if (settings.mode === 'github' && settings.github.connected) {
-    if (isAutoCheapestModel(settings.github.modelId)) return 'Copilot · auto (cheapest)';
     return settings.github.modelId ? `Copilot · ${settings.github.modelId}` : 'Copilot · default';
   }
   if (settings.custom.provider) {
-    const model = isAutoCheapestModel(settings.custom.model)
-      ? 'auto (cheapest)'
-      : (settings.custom.model ?? 'model');
-    return `${PROVIDER_LABELS[settings.custom.provider]} · ${model}`;
+    return `${PROVIDER_LABELS[settings.custom.provider]} · ${settings.custom.model ?? 'model'}`;
   }
   return 'AI settings';
 };
@@ -181,12 +176,6 @@ function GitHubSection({ settings }: { settings: AiSettingsDTO }) {
         </div>
         <div className='max-h-52 overflow-y-auto rounded-md border border-border'>
           <ModelRow
-            title='Auto — cheapest model'
-            subtitle='Resolves to the model with the lowest credit multiplier / token cost in your subscription'
-            selected={isAutoCheapestModel(github.modelId)}
-            onSelect={() => selectModel.mutate(AUTO_CHEAPEST_MODEL)}
-          />
-          <ModelRow
             title='Copilot default'
             subtitle='Let GitHub pick the best model for the request'
             selected={github.modelId == null}
@@ -304,9 +293,7 @@ function ProviderForm({
       {custom.provider === provider ? (
         <div className='rounded-md border border-border p-3 text-[11px] text-muted-foreground'>
           <span className='font-medium text-foreground'>Saved:</span>{' '}
-          {PROVIDER_LABELS[custom.provider]} ·{' '}
-          {isAutoCheapestModel(custom.model) ? 'auto (cheapest model)' : custom.model} — leave the
-          key empty to keep it.
+          {PROVIDER_LABELS[custom.provider]} · {custom.model} — leave the key empty to keep it.
         </div>
       ) : null}
       <div className='space-y-1.5'>
@@ -337,24 +324,6 @@ function ProviderForm({
             Models ({models.length}) — pick one to save
           </span>
           <div className='max-h-48 overflow-y-auto rounded-md border border-border'>
-            <button
-              type='button'
-              className='flex w-full items-center gap-2 border-t border-border px-3 py-2 text-left text-sm first:border-t-0 hover:bg-accent'
-              onClick={() => save.mutate(AUTO_CHEAPEST_MODEL)}
-              disabled={save.isPending}
-              title='Always use the cheapest available model'
-            >
-              <CircleDot className='h-3.5 w-3.5 shrink-0 text-muted-foreground' />
-              <span className='min-w-0 flex-1'>
-                <span className='block truncate'>Auto — cheapest model</span>
-                <span className='block truncate text-[11px] text-muted-foreground'>
-                  Resolves to the model with the lowest token cost at generation time
-                </span>
-              </span>
-              {isAutoCheapestModel(custom.model) ? (
-                <Check className='h-4 w-4 text-emerald-400' />
-              ) : null}
-            </button>
             {models.map((model) => (
               <button
                 key={model.id}

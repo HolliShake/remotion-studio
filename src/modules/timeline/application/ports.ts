@@ -81,16 +81,7 @@ export interface TrackItemRepository {
  * Compiles the database timeline into `src/timeline.generated.tsx` for the
  * scene and schedules a preview rebuild. App-owned; the agent cannot edit it.
  */
-export interface CompileOptions {
-  /**
-   * Set to false when compiling from inside a preview job's self-repair:
-   * the caller is already rebuilding the bundle, so enqueueing another
-   * preview job would loop forever.
-   */
-  enqueuePreview?: boolean;
-}
-
 export interface TimelineService {
   ensureDefaultTracks(sceneId: string): Promise<void>;
-  compile(sceneId: string, options?: CompileOptions): Promise<Result<void, DomainError>>;
+  compile(sceneId: string): Promise<Result<void, DomainError>>;
 }

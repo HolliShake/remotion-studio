@@ -1,16 +1,6 @@
-import { and, desc, eq, getTableColumns, inArray } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns } from 'drizzle-orm';
 import type { Db } from '@/server/db/db';
-import {
-  asset,
-  job,
-  jobEvent,
-  project,
-  scene,
-  track,
-  trackItem,
-  trackItemAsset,
-  type Project,
-} from '@/server/db/schema';
+import { project, scene, type Project } from '@/server/db/schema';
 import type { Actor } from '@/shared/types';
 import type { ProjectEntity } from '../domain/project';
 import type { CreateProjectInput, ProjectPatch, ProjectRepository } from '../application/ports';
@@ -74,37 +64,9 @@ export const createProjectRepository = (
   },
 
   async delete(actor: Actor, projectId: string) {
-    // Scene-reference and asset clips are `restrict` foreign keys, so the
-    // project row alone cannot go first: remove every child in dependency
-    // order, in one transaction, so a project with a Final Cut, asset clips
-    // or job history can be deleted as cleanly as an empty one.
-    const projectTracks = db
-      .select({ id: track.id })
-      .from(track)
-      .innerJoin(scene, eq(track.sceneId, scene.id))
-      .where(eq(scene.projectId, projectId));
-    const projectItems = db
-      .select({ id: trackItem.id })
-      .from(trackItem)
-      .where(inArray(trackItem.trackId, projectTracks));
-    const projectJobs = db.select({ id: job.id }).from(job).where(eq(job.projectId, projectId));
-    const projectScenes = db
-      .select({ id: scene.id })
-      .from(scene)
-      .where(eq(scene.projectId, projectId));
-    // better-sqlite3 is synchronous: the transaction body must not await.
-    db.transaction((tx) => {
-      tx.delete(trackItemAsset).where(inArray(trackItemAsset.trackItemId, projectItems)).run();
-      tx.delete(trackItem).where(inArray(trackItem.trackId, projectTracks)).run();
-      tx.delete(jobEvent).where(inArray(jobEvent.jobId, projectJobs)).run();
-      tx.delete(job).where(eq(job.projectId, projectId)).run();
-      tx.delete(track).where(inArray(track.sceneId, projectScenes)).run();
-      tx.delete(scene).where(eq(scene.projectId, projectId)).run();
-      tx.delete(asset).where(eq(asset.projectId, projectId)).run();
-      tx.delete(project)
-        .where(and(eq(project.id, projectId), eq(project.userId, actor.userId)))
-        .run();
-    });
+    await db
+      .delete(project)
+      .where(and(eq(project.id, projectId), eq(project.userId, actor.userId)));
   },
 
   async countScenes(userId: string) {

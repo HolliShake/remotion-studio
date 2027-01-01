@@ -1,9 +1,9 @@
 import { getDatabase, type Db } from '@/server/db/db';
+import type { Actor } from '@/shared/types';
+import type { CommandResult } from '@/shared/result';
 import { createJobQueue, type JobQueue } from '@/server/jobs/queue';
 import { createJobEventStore, type JobEventStore } from '@/server/jobs/events';
 import { createFileWorkspace } from '@/modules/projects/infrastructure/file-workspace';
-import { installOfficialRemotionSkills } from '@/modules/projects/infrastructure/remotion-skill-installer';
-import type { RemotionSkillsInstaller } from '@/modules/projects/application/ports';
 import { createProjectRepository } from '@/modules/projects/infrastructure/project-repository';
 import {
   createProject as createProjectCommand,
@@ -39,26 +39,26 @@ import {
   updateTrackItemSettings,
   deleteTrackItem,
 } from '@/modules/timeline/application/commands';
-import {
-  getSceneTimeline,
-  getTrackItem,
-  getItemContext,
-} from '@/modules/timeline/application/queries';
+import { getSceneTimeline, getTrackItem } from '@/modules/timeline/application/queries';
 import { createAssetRepository } from '@/modules/assets/infrastructure/asset-repository';
 import {
   createAssetStore,
   createAssetInspector,
 } from '@/modules/assets/infrastructure/asset-store';
 import { uploadAsset, deleteAsset } from '@/modules/assets/application/commands';
+import { createWaveformComputer } from '@/modules/assets/infrastructure/asset-store';
 import { getAssetContent, listAssets } from '@/modules/assets/application/queries';
+import {
+  attachAudioToScene,
+  speakInScene,
+  speechStatus,
+  synthesizeSpeech,
+} from '@/modules/assets/application/speech';
+import { createAudioGenerator } from '@/modules/assets/infrastructure/qvac-tts-client';
+import type { AudioGenerator } from '@/modules/assets/application/ports';
 import { queueGenerateItem } from '@/modules/agent/application/commands';
 import { createJobLookup } from '@/modules/render/infrastructure/job-lookup';
-import {
-  queuePreview,
-  queueRender,
-  cancelJob,
-  recoverFailedJobs,
-} from '@/modules/render/application/commands';
+import { queuePreview, queueRender, cancelJob } from '@/modules/render/application/commands';
 import { getJob, listJobs } from '@/modules/render/application/queries';
 import { createCopilotConnectionStore } from '@/modules/copilot/infrastructure/copilot-connection-store';
 import { createGithubAccountStore } from '@/modules/ai-settings/infrastructure/github-account-repository';
@@ -80,6 +80,10 @@ import { decryptToken, encryptToken } from '@/modules/copilot/infrastructure/cop
 import { queueProjectAutopilot } from '@/modules/autopilot/application/autopilot';
 import { getCopilotConnection, getCopilotModels } from '@/modules/copilot/application/queries';
 import { env } from '@/env';
+import { err, ok } from 'neverthrow';
+import { DomainError } from '@/shared/errors';
+import { recoverFailedJobsForUser } from '@/server/jobs/recovery';
+import { logger } from '@/server/logger';
 
 export interface StudioContainer {
   db: Db;
@@ -106,15 +110,21 @@ export interface StudioContainer {
     uploadAsset: ReturnType<typeof uploadAsset>;
     deleteAsset: ReturnType<typeof deleteAsset>;
     queueGenerateItem: ReturnType<typeof queueGenerateItem>;
+    synthesizeSpeech: ReturnType<typeof synthesizeSpeech>;
+    attachAudioToScene: ReturnType<typeof attachAudioToScene>;
+    speakInScene: ReturnType<typeof speakInScene>;
+    speechStatus: () => ReturnType<typeof speechStatus>;
     queuePreview: ReturnType<typeof queuePreview>;
     queueRender: ReturnType<typeof queueRender>;
     cancelJob: ReturnType<typeof cancelJob>;
-    recoverFailedJobs: ReturnType<typeof recoverFailedJobs>;
     selectCopilotModel: ReturnType<typeof selectCopilotModel>;
     saveProviderConfig: ReturnType<typeof saveProviderConfig>;
     queueProjectAutopilot: ReturnType<typeof queueProjectAutopilot>;
     deleteProviderConfig: ReturnType<typeof deleteProviderConfig>;
     regenerateMcpToken: ReturnType<typeof regenerateMcpToken>;
+    recoverFailedJobs: (
+      actor: Actor,
+    ) => Promise<CommandResult<{ jobs: Awaited<ReturnType<typeof recoverFailedJobsForUser>> }>>;
   };
   queries: {
     listProjects: ReturnType<typeof listProjects>;
@@ -125,7 +135,6 @@ export interface StudioContainer {
     getSceneFileContent: ReturnType<typeof getSceneFileContent>;
     getSceneTimeline: ReturnType<typeof getSceneTimeline>;
     getTrackItem: ReturnType<typeof getTrackItem>;
-    getItemContext: ReturnType<typeof getItemContext>;
     listAssets: ReturnType<typeof listAssets>;
     getAssetContent: ReturnType<typeof getAssetContent>;
     getJob: ReturnType<typeof getJob>;
@@ -155,13 +164,13 @@ export interface StudioContainer {
  * Composition root: wires ports to adapters. Both the Next.js app and the
  * worker reuse these handlers; the worker adds the render/agent adapters.
  */
-export const createContainer = (
-  db: Db,
-  options: { installRemotionSkills?: RemotionSkillsInstaller } = {},
-): StudioContainer => {
-  const workspace = createFileWorkspace(
-    options.installRemotionSkills ?? installOfficialRemotionSkills,
-  );
+export type ContainerOverrides = {
+  /** Replaces the configured speech provider (tests inject a fake one). */
+  audioGenerator?: AudioGenerator;
+};
+
+export const createContainer = (db: Db, overrides: ContainerOverrides = {}): StudioContainer => {
+  const workspace = createFileWorkspace();
   const queue = createJobQueue(db);
   const events = createJobEventStore(db);
 
@@ -175,15 +184,28 @@ export const createContainer = (
   const jobs = createJobLookup(db);
   const copilotConnections = createCopilotConnectionStore(db);
   const copilotInspector = createCopilotTokenInspector();
-  /** The simulated Copilot subscription is active when the runtime kind says so. */
-  const copilotSimulation = { enabled: env.AGENT_RUNTIME === 'copilot-sim' };
   const tokenCipher = { encrypt: encryptToken, decrypt: decryptToken };
   const githubAccounts = createGithubAccountStore(db);
   const providerConfigs = createProviderConfigStore(db, tokenCipher);
   const mcpTokens = createMcpTokenStore(db);
   const providerModelLister = createProviderModelLister();
+  /** The speech provider (local GGUF engine or OpenAI-compatible endpoint). */
+  const audioGenerator = overrides.audioGenerator ?? createAudioGenerator();
 
   const timeline = createTimelineService({ db, workspace, queue });
+
+  const speechDeps = {
+    generator: audioGenerator,
+    waveform: createWaveformComputer(),
+    inspector,
+    assets,
+    store: assetStore,
+    projects,
+    scenes,
+    tracks,
+    items,
+    timeline,
+  };
 
   return {
     db,
@@ -218,14 +240,17 @@ export const createContainer = (
       }),
       deleteAsset: deleteAsset({ assets, projects, store: assetStore }),
       queueGenerateItem: queueGenerateItem({ items, queue }),
+      synthesizeSpeech: synthesizeSpeech(speechDeps),
+      attachAudioToScene: attachAudioToScene(speechDeps),
+      speakInScene: speakInScene(speechDeps),
+      speechStatus: () => speechStatus(audioGenerator),
       queuePreview: queuePreview({ scenes, queue }),
       queueRender: queueRender({ scenes, queue }),
       cancelJob: cancelJob({ queue, jobs }),
-      recoverFailedJobs: recoverFailedJobs({ db, events }),
       selectCopilotModel: selectCopilotModel({
         connections: copilotConnections,
         cipher: tokenCipher,
-        simulation: copilotSimulation,
+        simulation: { enabled: env.AGENT_RUNTIME === 'copilot-sim' },
       }),
       queueProjectAutopilot: queueProjectAutopilot({ projects, queue }),
       saveProviderConfig: saveProviderConfig({
@@ -239,6 +264,21 @@ export const createContainer = (
         mcpTokens,
         generate: generateMcpToken,
       }),
+      recoverFailedJobs: async (actor) => {
+        try {
+          const jobs = await recoverFailedJobsForUser(
+            {
+              db,
+              appendEvent: events.append,
+              log: (message, data) => logger.info(data ?? {}, message),
+            },
+            actor.userId,
+          );
+          return ok({ jobs });
+        } catch (error) {
+          return err(error as DomainError);
+        }
+      },
     },
     queries: {
       listProjects: listProjects({ projects }),
@@ -247,9 +287,8 @@ export const createContainer = (
       getScene: getScene({ scenes }),
       listSceneFiles: listSceneFiles({ scenes, projects, workspace }),
       getSceneFileContent: getSceneFileContent({ scenes, projects, workspace }),
-      getSceneTimeline: getSceneTimeline({ tracks, items, scenes }),
-      getTrackItem: getTrackItem({ tracks, items, scenes }),
-      getItemContext: getItemContext({ items }),
+      getSceneTimeline: getSceneTimeline({ tracks, items }),
+      getTrackItem: getTrackItem({ tracks, items }),
       listAssets: listAssets({ assets, projects }),
       getAssetContent: getAssetContent({ assets, projects, store: assetStore }),
       getJob: getJob({ jobs }),
@@ -271,7 +310,7 @@ export const createContainer = (
       getCopilotModels: getCopilotModels({
         connections: copilotConnections,
         inspector: copilotInspector,
-        simulation: copilotSimulation,
+        simulation: { enabled: env.AGENT_RUNTIME === 'copilot-sim' },
       }),
     },
     copilot: {

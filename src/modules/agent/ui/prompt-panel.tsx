@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { EditorContent, useEditor, type Editor, type JSONContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
@@ -16,7 +16,6 @@ import { MAX_ITEM_EFFECTS } from '@/modules/timeline/domain/track-item';
 import type { SceneTimelineDTO } from '@/modules/timeline/application/queries';
 import type { AssetDTO } from '@/modules/assets/domain/asset';
 import { useTimelineStore } from '@/modules/timeline/ui/timeline-store';
-import { studioDataPredicate } from '@/modules/projects/ui/use-project-sync';
 
 /** prompt text `@[name](asset:<id>)` ⇄ tiptap mention nodes */
 const mentionRegex = /@\[([^\]]+)\]\(asset:([0-9a-fA-F-]{36})\)/g;
@@ -77,13 +76,6 @@ export function PromptPanel({ sceneId, projectId }: { sceneId: string; projectId
   const selectedItemId = useTimelineStore((s) => s.selectedItemId);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [events, setEvents] = useState<{ type: string; [key: string]: unknown }[]>([]);
-
-  // A finished generation can change the timeline, scene files, scenes and
-  // assets at once — refresh them together, not just this scene's timeline.
-  const invalidateSceneData = useCallback(
-    () => queryClient.invalidateQueries({ predicate: studioDataPredicate }),
-    [queryClient],
-  );
 
   const { data: sceneData } = useQuery({
     queryKey: ['scene', sceneId],
@@ -210,7 +202,7 @@ export function PromptPanel({ sceneId, projectId }: { sceneId: string; projectId
         const data = JSON.parse(message.data) as { type: string; [key: string]: unknown };
         if (data.type === 'eos') {
           source.close();
-          void invalidateSceneData();
+          void queryClient.invalidateQueries({ queryKey: ['scene', sceneId] });
         }
         setEvents((current) => [...current.slice(-7), data]);
       } catch {
@@ -219,10 +211,10 @@ export function PromptPanel({ sceneId, projectId }: { sceneId: string; projectId
     };
     source.onerror = () => {
       source.close();
-      void invalidateSceneData();
+      void queryClient.invalidateQueries({ queryKey: ['scene', sceneId] });
     };
     return () => source.close();
-  }, [activeJobId, invalidateSceneData]);
+  }, [activeJobId, queryClient, sceneId]);
 
   if (!item) {
     return (

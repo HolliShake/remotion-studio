@@ -35,18 +35,6 @@ export interface ScaffoldedScene {
   slug: string;
 }
 
-export type RemotionSkillsInstaller = (projectAbsPath: string) => Promise<void>;
-
-/** One scene registered as a composition (view) in the project Root. */
-export interface ProjectSceneView {
-  id: string;
-  slug: string;
-  durationInFrames: number;
-  fps: number;
-  width: number;
-  height: number;
-}
-
 /**
  * Owns every interaction with the project folder on disk: scaffolding,
  * scene folders, git snapshots and deleting files. All implementations must
@@ -58,20 +46,10 @@ export interface FileWorkspace {
   deleteProject(userId: string, projectId: string, projectAbsPath: string): Promise<void>;
   scaffoldScene(projectAbsPath: string, scene: SceneEntity): Promise<ScaffoldedScene>;
   deleteScene(projectAbsPath: string, scene: SceneEntity): Promise<void>;
-  /**
-   * Rewrites the project-level `src/Root.tsx` — the Remotion root that
-   * holds every scene of the project as a composition (view). Only scenes
-   * whose timeline sources exist on disk are registered.
-   */
-  writeProjectRoot(projectAbsPath: string, scenes: readonly ProjectSceneView[]): Promise<void>;
   /** Reads the project's agent memory (memory.md at the project root). */
   readMemoryFile(projectAbsPath: string): Promise<string | null>;
   /** Writes the project's agent memory. */
   writeMemoryFile(projectAbsPath: string, content: string): Promise<void>;
-  /** Loads the official Remotion markup skill, installing it if missing. */
-  loadRemotionMarkupSkill(projectAbsPath: string): Promise<string>;
-  /** Reads a Markdown file inside the project's installed agent skills. */
-  readRemotionSkillFile(projectAbsPath: string, relativePath: string): Promise<string | undefined>;
   /** Reads the project's agent memory (memory.md at the project root). */
   readMemoryFile(projectAbsPath: string): Promise<string | null>;
   /** Writes the project's agent memory. */
@@ -130,19 +108,6 @@ export interface FileWorkspace {
   itemEntryFileExists(projectAbsPath: string, sceneSlug: string, itemId: string): Promise<boolean>;
   commitSnapshot(projectAbsPath: string, message: string): Promise<void>;
   restoreLastSnapshot(projectAbsPath: string): Promise<void>;
-  /**
-   * Rolls back ONE item's folder only: restores its last committed state
-   * (when the item was generated successfully before) and removes leftover
-   * uncommitted files. Unlike restoreLastSnapshot it never touches other
-   * items' sources — a failing job must not wipe a sibling item's component.
-   */
   restoreItemSnapshot(projectAbsPath: string, sceneSlug: string, itemId: string): Promise<void>;
-  /**
-   * Self-repair for a scene whose folder is missing on disk (deleted,
-   * partially restored, crashed scaffold): restores it from the project's
-   * git history first (which also brings back committed item components),
-   * then re-scaffolds whatever is still missing. Returns 'restored' when it
-   * had to repair, 'intact' when the sources were already there.
-   */
   ensureSceneSources(projectAbsPath: string, scene: SceneEntity): Promise<'intact' | 'restored'>;
 }

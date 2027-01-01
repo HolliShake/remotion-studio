@@ -6,14 +6,7 @@ import { ForbiddenError } from '@/shared/errors';
 import { env } from '@/env';
 import { logger } from '@/server/logger';
 import { resolveExistingInside, resolveInside } from '@/server/path-guard';
-import type {
-  FileWorkspace,
-  RemotionSkillsInstaller,
-  ScaffoldedProject,
-  ScaffoldedScene,
-} from '../application/ports';
-import type { ProjectSceneView } from '../application/ports';
-import { projectIndexTs, projectRootTsx } from '@/modules/timeline/domain/root-templates';
+import type { FileWorkspace, ScaffoldedProject, ScaffoldedScene } from '../application/ports';
 import type { SceneEntity } from '@/modules/scenes/domain/scene';
 
 /** Must stay in sync with package.json (Remotion requires one exact version everywhere). */
@@ -21,19 +14,10 @@ const PINNED = {
   react: '19.3.1',
   remotion: '4.0.551',
   '@remotion/player': '4.0.551',
-  '@remotion/transitions': '4.0.551',
-  '@remotion/motion-blur': '4.0.551',
-  '@remotion/noise': '4.0.551',
-  '@remotion/paths': '4.0.551',
-  '@remotion/shapes': '4.0.551',
-  '@remotion/three': '4.0.551',
-  '@react-three/fiber': '^9.8.2',
-  three: '^0.188.0',
 } as const;
 
 const READABLE_EXTENSIONS = ['.ts', '.tsx', '.json'];
 const ITEM_WRITABLE_EXTENSIONS = ['.ts', '.tsx', '.json', '.css'];
-const REMOTION_MARKUP_SKILL_PATH = '.agents/skills/remotion-markup/SKILL.md';
 
 const projectRoot = (userId: string, projectId: string): string =>
   path.resolve(env.WORKSPACE_ROOT, userId, projectId);
@@ -47,41 +31,12 @@ const sceneSrc = (projectAbsPath: string, sceneSlug: string): string =>
 const itemFolder = (projectAbsPath: string, sceneSlug: string, itemId: string): string =>
   path.join(sceneSrc(projectAbsPath, sceneSlug), 'items', itemId);
 
-export const createFileWorkspace = (
-  installRemotionSkills: RemotionSkillsInstaller,
-): FileWorkspace => {
+export const createFileWorkspace = (): FileWorkspace => {
   const git = (cwd: string) =>
     simpleGit({
       baseDir: cwd,
       config: ['user.name=AI Remotion Studio', 'user.email=studio@localhost'],
     });
-
-  const readInstalledRemotionMarkupSkill = async (
-    projectAbsPath: string,
-  ): Promise<string | undefined> => {
-    try {
-      const file = await resolveExistingInside(projectAbsPath, REMOTION_MARKUP_SKILL_PATH);
-      const content = await fs.readFile(file, 'utf8');
-      return /^version:\s*\S+/m.test(content) ? content : undefined;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-      throw error;
-    }
-  };
-
-  const ensureRemotionMarkupSkill = async (projectAbsPath: string): Promise<string> => {
-    const existing = await readInstalledRemotionMarkupSkill(projectAbsPath);
-    if (existing) return existing;
-
-    await installRemotionSkills(projectAbsPath);
-    const installed = await readInstalledRemotionMarkupSkill(projectAbsPath);
-    if (!installed) {
-      throw new Error(
-        'The official Remotion skill installer completed without creating remotion-markup/SKILL.md.',
-      );
-    }
-    return installed;
-  };
 
   return {
     async readMemoryFile(projectAbsPath): Promise<string | null> {
@@ -101,33 +56,10 @@ export const createFileWorkspace = (
       await fs.writeFile(file, content, 'utf8');
     },
 
-    async loadRemotionMarkupSkill(projectAbsPath): Promise<string> {
-      return ensureRemotionMarkupSkill(projectAbsPath);
-    },
-
-    async readRemotionSkillFile(projectAbsPath, relativePath): Promise<string | undefined> {
-      if (path.extname(relativePath) !== '.md') {
-        throw new ForbiddenError('Only Markdown files from installed skills are readable.');
-      }
-      const skillsRoot = path.join(projectAbsPath, '.agents', 'skills');
-      try {
-        const file = await resolveExistingInside(skillsRoot, relativePath);
-        const stat = await fs.stat(file);
-        if (!stat.isFile()) return undefined;
-        return await fs.readFile(file, 'utf8');
-      } catch (error) {
-        if (error instanceof ForbiddenError) throw error;
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-        throw error;
-      }
-    },
-
     async scaffoldProject(userId, projectId): Promise<ScaffoldedProject> {
       const projectAbsPath = projectRoot(userId, projectId);
       await fs.mkdir(path.join(projectAbsPath, 'assets'), { recursive: true });
       await fs.mkdir(path.join(projectAbsPath, 'scenes'), { recursive: true });
-      // The workspace is itself one Remotion (+ three.js) project: the
-      // dependencies cover everything generated item code may import.
       await fs.writeFile(
         path.join(projectAbsPath, 'package.json'),
         `${JSON.stringify(
@@ -139,55 +71,21 @@ export const createFileWorkspace = (
               'react-dom': PINNED.react,
               remotion: PINNED.remotion,
               '@remotion/player': PINNED['@remotion/player'],
-              '@remotion/transitions': PINNED['@remotion/transitions'],
-              '@remotion/motion-blur': PINNED['@remotion/motion-blur'],
-              '@remotion/noise': PINNED['@remotion/noise'],
-              '@remotion/paths': PINNED['@remotion/paths'],
-              '@remotion/shapes': PINNED['@remotion/shapes'],
-              '@remotion/three': PINNED['@remotion/three'],
-              '@react-three/fiber': PINNED['@react-three/fiber'],
-              three: PINNED.three,
             },
           },
           null,
           2,
         )}\n`,
       );
-      // CLI use from the project root: assets sit next to the entry, so the
-      // project root doubles as the public dir for staticFile('assets/…').
-      await fs.writeFile(
-        path.join(projectAbsPath, 'remotion.config.ts'),
-        [
-          "import { Config } from '@remotion/cli/config';",
-          '',
-          "Config.setVideoImageFormat('jpeg');",
-          'Config.setOverwriteOutput(true);',
-          "Config.setPublicDir('./');",
-          '',
-        ].join('\n'),
-      );
-      // The project-level Remotion entry holds every scene as a composition view.
-      await fs.mkdir(path.join(projectAbsPath, 'src'), { recursive: true });
-      await fs.writeFile(
-        path.join(projectAbsPath, 'src', 'Root.tsx'),
-        projectRootTsx([], '../scenes/'),
-      );
-      await fs.writeFile(path.join(projectAbsPath, 'src', 'index.ts'), projectIndexTs());
       await fs.writeFile(
         path.join(projectAbsPath, 'pnpm-workspace.yaml'),
         "packages:\n  - 'scenes/*'\n",
       );
       await fs.writeFile(
         path.join(projectAbsPath, '.gitignore'),
-        'node_modules\nrenders/\n.preview/\n.stills/\n',
+        'node_modules\nrenders/\n.preview/\n',
       );
       await fs.writeFile(path.join(projectAbsPath, 'assets', '.gitkeep'), '');
-      try {
-        await ensureRemotionMarkupSkill(projectAbsPath);
-      } catch (error) {
-        await fs.rm(projectAbsPath, { recursive: true, force: true });
-        throw error;
-      }
 
       // Scenes resolve remotion/react from the studio's one shared
       // node_modules; a scene never needs its own install.
@@ -211,25 +109,6 @@ export const createFileWorkspace = (
         throw new ForbiddenError('The project folder does not match its owner.');
       }
       await fs.rm(projectRoot(userId, projectId), { recursive: true, force: true });
-    },
-
-    async writeProjectRoot(projectAbsPath, scenes): Promise<void> {
-      // Register only scenes whose timeline sources exist on disk, so a
-      // half-restored workspace still produces a loadable Root.
-      const existing: ProjectSceneView[] = [];
-      for (const scene of scenes) {
-        const timeline = path.join(sceneSrc(projectAbsPath, scene.slug), 'timeline.generated.tsx');
-        if (await fs.stat(timeline).catch(() => undefined)) existing.push(scene);
-      }
-      const rootReal = await fs.realpath(projectAbsPath);
-      const rootFile = path.join(projectAbsPath, 'src', 'Root.tsx');
-      ensureWithin(rootReal, rootFile);
-      await fs.mkdir(path.join(projectAbsPath, 'src'), { recursive: true });
-      await fs.writeFile(rootFile, projectRootTsx(existing, '../scenes/'), 'utf8');
-      const indexFile = path.join(projectAbsPath, 'src', 'index.ts');
-      if (!(await fs.stat(indexFile).catch(() => undefined))) {
-        await fs.writeFile(indexFile, projectIndexTs(), 'utf8');
-      }
     },
 
     async scaffoldScene(projectAbsPath, scene): Promise<ScaffoldedScene> {
@@ -368,9 +247,6 @@ export const createFileWorkspace = (
     async writeGeneratedSceneFile(projectAbsPath, sceneSlug, fileName, content) {
       const root = sceneRoot(projectAbsPath, sceneSlug);
       const abs = path.join(root, 'src', fileName);
-      // The scene folder may legitimately not exist yet on a fresh scene
-      // whose scaffold was interrupted — create it instead of crashing.
-      await fs.mkdir(path.join(root, 'src'), { recursive: true });
       const rootReal = await fs.realpath(root);
       ensureWithin(rootReal, abs);
       await fs.writeFile(abs, content, 'utf8');
@@ -419,17 +295,12 @@ export const createFileWorkspace = (
       const repo = git(projectAbsPath);
       const relFolder = path.join('scenes', sceneSlug, 'src', 'items', itemId);
       const absFolder = path.join(projectAbsPath, relFolder);
-      if (!(await fs.stat(absFolder).catch(() => undefined))) return; // nothing to roll back
+      if (!(await fs.stat(absFolder).catch(() => undefined))) return;
       try {
-        // Restore the last committed state of this item only (the item may
-        // have been generated successfully before), then drop whatever the
-        // failed attempt left behind — never touching sibling items.
         await repo.checkout(['HEAD', '--', relFolder]);
         await repo.clean('f', ['-d', relFolder]);
       } catch (error) {
         logger.warn({ error, relFolder }, 'scoped item restore failed; deleting the folder');
-        // No committed state to restore to: the folder is pure failed-attempt
-        // output, so removing it is exactly the rollback.
         await fs.rm(absFolder, { recursive: true, force: true }).catch(() => undefined);
       }
     },
@@ -440,10 +311,6 @@ export const createFileWorkspace = (
         (await fs.stat(path.join(root, 'src')).catch(() => undefined)) !== undefined;
       if (await srcExists()) return 'intact';
 
-      // The scene row exists but its folder is gone (deleted, partial
-      // restore, crashed scaffold). The project repo is the source of
-      // truth: committed sources — including generated item components —
-      // come back with one checkout.
       try {
         await git(projectAbsPath).checkout(['HEAD', '--', path.join('scenes', scene.slug)]);
       } catch (error) {
@@ -451,9 +318,6 @@ export const createFileWorkspace = (
       }
       if (await srcExists()) return 'restored';
 
-      // Nothing committed (fresh scene, or git unavailable): rebuild the
-      // scaffold. The timeline compiler regenerates the app-owned files
-      // right after; item components need regeneration.
       await this.scaffoldScene(projectAbsPath, scene);
       return 'restored';
     },

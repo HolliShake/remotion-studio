@@ -33,14 +33,8 @@ export type AgentStreamEvent =
  */
 export interface AgentRuntime {
   readonly name: string;
-  run(task: AgentTask, signal: AbortSignal): AsyncIterable<AgentStreamEvent>;
-  /**
-   * Whether the orchestrator may feed compiler/render errors back to the
-   * runtime and run it again (the repair loop). Runtimes that cannot change
-   * their output between attempts — code authored by an external MCP client —
-   * set this to false and are run exactly once.
-   */
   readonly repairable?: boolean;
+  run(task: AgentTask, signal: AbortSignal): AsyncIterable<AgentStreamEvent>;
 }
 
 export interface SceneContext {

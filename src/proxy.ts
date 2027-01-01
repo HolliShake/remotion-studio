@@ -36,10 +36,5 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  // API routes are excluded on purpose: when the proxy runs for a request,
-  // Next.js buffers the body in memory and truncates it above
-  // experimental.proxyClientMaxBodySize (10 MB). The routes authenticate and
-  // scope by owner themselves, and the MCP endpoint receives base64 uploads
-  // up to MAX_UPLOAD_MB.
-  matcher: ['/((?!_next/static|_next/image|favicon.ico|api/).*)'],
+  matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'],
 };

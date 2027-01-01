@@ -35,8 +35,7 @@ export function GitHubButton({ enabled }: { enabled: boolean }) {
         </Button>
         <p className='text-center text-[11px] text-muted-foreground'>
           GitHub sign-in is not configured on this server — set GITHUB_CLIENT_ID and
-          GITHUB_CLIENT_SECRET in the server&apos;s .env or .env.production to unlock it (all
-          Copilot models included).
+          GITHUB_CLIENT_SECRET in .env to unlock it (all Copilot models included).
         </p>
       </div>
     );

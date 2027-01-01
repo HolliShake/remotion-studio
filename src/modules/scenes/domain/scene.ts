@@ -3,7 +3,7 @@ import { BadRequestError } from '@/shared/errors';
 export const SCENE_TITLE_MAX_LENGTH = 80;
 export const SLUG_MAX_LENGTH = 48;
 export const MIN_FPS = 12;
-export const MAX_FPS = 240;
+export const MAX_FPS = 60;
 export const MIN_DURATION_FRAMES = 1;
 export const MAX_DURATION_FRAMES = 60 * 60 * 60; // one hour at 60fps
 

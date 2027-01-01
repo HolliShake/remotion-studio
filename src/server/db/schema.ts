@@ -238,18 +238,15 @@ export const job = sqliteTable(
   {
     id: id(),
     projectId: projectRef(),
-    kind: text('kind', {
-      enum: ['agent', 'audio', 'autopilot', 'preview', 'render', 'still'],
-    }).notNull(),
+    kind: text('kind', { enum: ['agent', 'audio', 'autopilot', 'preview', 'render'] }).notNull(),
     status: text('status', {
       enum: ['queued', 'running', 'succeeded', 'failed', 'cancelled'],
     })
       .notNull()
       .default('queued'),
+    attempts: integer('attempts').notNull().default(0),
     payload: text('payload', { mode: 'json' }).notNull(),
     error: text('error'),
-    /** Times the job has been claimed by the worker; caps retries (poison pill). */
-    attempts: integer('attempts').notNull().default(0),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },

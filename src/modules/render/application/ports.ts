@@ -14,7 +14,7 @@ export interface PreviewSceneInput {
  * `@remotion/player`, served from the separate preview origin.
  */
 export interface PreviewBuilder {
-  build(input: PreviewSceneInput, onProgress?: (message: string) => Promise<void>): Promise<void>;
+  build(input: PreviewSceneInput): Promise<void>;
 }
 
 export interface RenderProgress {

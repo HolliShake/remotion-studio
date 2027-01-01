@@ -8,7 +8,6 @@ import '@xzdarcy/react-timeline-editor/dist/react-timeline-editor.css';
 import type { TimelineAction, TimelineRow } from '@xzdarcy/timeline-engine';
 import {
   ChevronDown,
-  Film,
   Lock,
   LockOpen,
   Plus,
@@ -23,11 +22,6 @@ import { api } from '@/shared/api-client';
 import { Button } from '@/shared/ui/button';
 import { cn, formatFramesAsFullTimecode, formatFramesAsTimecode } from '@/shared/utils';
 import { TRANSITION_EFFECTS } from '@/modules/effects/domain/effects-catalog';
-import {
-  SCENE_DRAG_MIME,
-  SCENE_FPS_OPTIONS,
-  type SceneDragPayload,
-} from '@/modules/scenes/ui/scenes-panel';
 import { useTimelineStore } from './timeline-store';
 import { AudioMixer } from './audio-mixer';
 import type { SceneTimelineDTO, TrackDTO } from '@/modules/timeline/application/queries';
@@ -41,9 +35,6 @@ const STATUS_COLORS: Record<string, string> = {
   stale: 'bg-violet-500/40 border-violet-400/50 text-violet-50',
   failed: 'bg-red-500/40 border-red-400/50 text-red-50',
 };
-
-/** Scene-remix clips: distinct from prompt/asset items at a glance. */
-const SCENE_CLIP_STYLE = 'bg-indigo-500/40 border-indigo-300/60 text-indigo-50';
 
 const STATUS_DOTS: Record<string, string> = {
   draft: 'bg-slate-300',
@@ -83,17 +74,7 @@ function HeaderButton({
 export function TimelinePanel({ sceneId, fps }: { sceneId: string; fps: number }) {
   const queryClient = useQueryClient();
   const engineRef = useRef<EngineState | null>(null);
-  const timelineRootRef = useRef<HTMLDivElement | null>(null);
   const [mixerOpen, setMixerOpen] = useState(false);
-  // Drop preview while dragging a scene over a track (remix).
-  const [dropPreview, setDropPreview] = useState<{
-    trackId: string;
-    startFrame: number;
-    durationFrames: number;
-    left: number;
-    top: number;
-    width: number;
-  } | null>(null);
 
   const { data } = useQuery({
     queryKey: ['scene', sceneId],
@@ -112,8 +93,6 @@ export function TimelinePanel({ sceneId, fps }: { sceneId: string; fps: number }
   const masterMuted = useTimelineStore((s) => s.masterMuted);
   const setMasterVolume = useTimelineStore((s) => s.setMasterVolume);
   const setMasterMuted = useTimelineStore((s) => s.setMasterMuted);
-  const draggedScene = useTimelineStore((s) => s.draggedScene);
-  const setDraggedScene = useTimelineStore((s) => s.setDraggedScene);
 
   const tracks: TrackDTO[] = useMemo(() => data?.timeline.tracks ?? [], [data?.timeline.tracks]);
 
@@ -213,41 +192,6 @@ export function TimelinePanel({ sceneId, fps }: { sceneId: string; fps: number }
     onSuccess: () => toast.success('Track added.'),
   });
 
-  // Remix: a scene dragged from the rail becomes a scene-reference clip.
-  const addSceneItem = useMutation({
-    mutationFn: async (input: {
-      trackId: string;
-      refSceneId: string;
-      startFrame: number;
-      durationInFrames: number;
-    }) =>
-      api.post<{ itemId: string }>(`/api/tracks/${input.trackId}/items`, {
-        source: 'scene',
-        refSceneId: input.refSceneId,
-        startFrame: input.startFrame,
-        durationInFrames: input.durationInFrames,
-      }),
-    onSettled: invalidate,
-    onSuccess: (result) => {
-      toast.success('Scene added as a clip — remix away.');
-      select(result.itemId);
-    },
-    onError: (error: Error) => toast.error(error.message),
-  });
-
-  // Changes the scene's frame rate; frame positions stay as they are.
-  const setSceneFps = useMutation({
-    mutationFn: async (nextFps: number) => {
-      await api.patch(`/api/scenes/${sceneId}`, { fps: nextFps });
-      return nextFps;
-    },
-    onSuccess: (nextFps) => {
-      toast.success(`Scene set to ${nextFps} fps. Clip positions stay frame-accurate.`);
-      invalidate();
-    },
-    onError: (error: Error) => toast.error(error.message),
-  });
-
   const removeTrack = useMutation({
     mutationFn: (trackId: string) => api.delete(`/api/tracks/${trackId}`),
     onSettled: invalidate,
@@ -304,7 +248,7 @@ export function TimelinePanel({ sceneId, fps }: { sceneId: string; fps: number }
             item.source === 'asset'
               ? (item.mentionedAssets[0]?.name ?? 'Asset')
               : item.source === 'scene'
-                ? (item.refSceneTitle ?? 'Scene')
+                ? 'Scene'
                 : item.prompt?.split('\n')[0]?.slice(0, 30) || 'Prompt',
           status: item.status,
           effectCount: item.effects.length,
@@ -334,91 +278,6 @@ export function TimelinePanel({ sceneId, fps }: { sceneId: string; fps: number }
     });
   }
 
-  // ── Scene remix drop zone ────────────────────────────────────────────────
-  // Maps a pointer position inside the timeline to (track, frame) using the
-  // editor's own DOM geometry: rows are 44px tall and one second is
-  // 90*zoom pixels wide, exactly like the rows passed to the engine.
-  const ROW_HEIGHT = 44;
-  const computeDrop = (event: React.DragEvent<HTMLDivElement>, payload: SceneDragPayload) => {
-    const root = timelineRootRef.current;
-    if (!root) return null;
-    const editArea = root.querySelector<HTMLElement>('.timeline-editor-edit-area');
-    if (!editArea) return null;
-    const rect = editArea.getBoundingClientRect();
-    const rootRect = root.getBoundingClientRect();
-    const pxPerSecond = 90 * zoom;
-    const startFrame = Math.max(
-      0,
-      Math.round(((event.clientX - rect.left + editArea.scrollLeft) / pxPerSecond) * fps),
-    );
-    const rowIndex = Math.max(
-      0,
-      Math.min(
-        displayTracks.length - 1,
-        Math.floor((event.clientY - rect.top + editArea.scrollTop) / ROW_HEIGHT),
-      ),
-    );
-    const track = displayTracks[rowIndex];
-    if (!track) return null;
-    const durationFrames = Math.max(3, Math.round(payload.durationSeconds * fps));
-    return {
-      trackId: track.id,
-      startFrame,
-      durationFrames,
-      left: rect.left - rootRect.left + (startFrame / fps) * pxPerSecond - editArea.scrollLeft,
-      top: rect.top - rootRect.top + rowIndex * ROW_HEIGHT - editArea.scrollTop,
-      width: (durationFrames / fps) * pxPerSecond,
-    };
-  };
-
-  const handleSceneDragOver = (event: React.DragEvent<HTMLDivElement>) => {
-    if (!draggedScene) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = 'copy';
-    const drop = computeDrop(event, draggedScene);
-    setDropPreview((current) => {
-      if (!drop) return null;
-      if (
-        current &&
-        current.trackId === drop.trackId &&
-        current.startFrame === drop.startFrame &&
-        current.durationFrames === drop.durationFrames &&
-        Math.abs(current.left - drop.left) < 0.5 &&
-        Math.abs(current.top - drop.top) < 0.5 &&
-        Math.abs(current.width - drop.width) < 0.5
-      ) {
-        return current;
-      }
-      return drop;
-    });
-  };
-
-  const handleSceneDrop = (event: React.DragEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    setDropPreview(null);
-    setDraggedScene(null);
-    let payload: SceneDragPayload | null = null;
-    const raw = event.dataTransfer.getData(SCENE_DRAG_MIME);
-    if (raw) {
-      try {
-        const parsed = JSON.parse(raw) as SceneDragPayload;
-        if (parsed && typeof parsed.sceneId === 'string') payload = parsed;
-      } catch {
-        // fall through to the store copy
-      }
-    }
-    payload = payload ?? draggedScene;
-    if (!payload) return;
-    const drop = computeDrop(event, payload);
-    if (!drop) return;
-    addSceneItem.mutate({
-      trackId: drop.trackId,
-      refSceneId: payload.sceneId,
-      startFrame: drop.startFrame,
-      durationInFrames: drop.durationFrames,
-    });
-  };
-
   return (
     <div className='flex h-full flex-col'>
       <div className='flex items-center justify-between border-b border-border px-3 py-1.5'>
@@ -430,23 +289,6 @@ export function TimelinePanel({ sceneId, fps }: { sceneId: string; fps: number }
           <span>
             frame {playheadFrame} / {durationInFrames}
           </span>
-          <select
-            className='h-6 rounded border border-border bg-background px-1 text-[10px] text-muted-foreground'
-            value={fps}
-            title='Scene frame rate (used for preview and final render)'
-            onChange={(event) => {
-              const nextFps = Number(event.target.value);
-              if (nextFps !== fps) setSceneFps.mutate(nextFps);
-            }}
-          >
-            {[...new Set([fps, ...SCENE_FPS_OPTIONS])]
-              .sort((a, b) => a - b)
-              .map((value) => (
-                <option key={value} value={value}>
-                  {value} fps
-                </option>
-              ))}
-          </select>
         </div>
         <div className='flex items-center gap-1'>
           <Button
@@ -650,162 +492,129 @@ export function TimelinePanel({ sceneId, fps }: { sceneId: string; fps: number }
               ))}
             </div>
           </div>
-          <div
-            ref={timelineRootRef}
-            className='relative min-w-0 flex-1'
-            onDragOver={(event) => handleSceneDragOver(event)}
-            onDragLeave={(event) => {
-              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                setDropPreview(null);
-              }
+          <Timeline
+            editorData={rows}
+            effects={effects}
+            scale={1}
+            scaleSplitCount={fps}
+            scaleWidth={90 * zoom}
+            rowHeight={44}
+            gridSnap
+            dragLine
+            autoScroll
+            style={{ width: '100%', height: '100%' }}
+            onChange={() => {
+              // The optimistic edit lives inside the editor; the committed
+              // mutation invalidates the scene query and re-renders the rows.
             }}
-            onDrop={(event) => handleSceneDrop(event)}
-          >
-            <Timeline
-              editorData={rows}
-              effects={effects}
-              scale={1}
-              scaleSplitCount={fps}
-              scaleWidth={90 * zoom}
-              rowHeight={44}
-              gridSnap
-              dragLine
-              autoScroll
-              style={{ width: '100%', height: '100%' }}
-              onChange={() => {
-                // The optimistic edit lives inside the editor; the committed
-                // mutation invalidates the scene query and re-renders the rows.
-              }}
-              ref={engineRef}
-              onCursorDrag={(time) => setPlayhead(time * fps)}
-              onClickTimeArea={(time) => {
-                setPlayhead(time * fps);
-                window.dispatchEvent(
-                  new CustomEvent('studio:seek', { detail: Math.round(time * fps) }),
-                );
-                return false;
-              }}
-              getScaleRender={(scale: number) => (
-                <span className='timeline-scale-label'>
-                  {formatFramesAsFullTimecode(scale * fps, fps)}
-                </span>
-              )}
-              // Locked tracks refuse drags and resizes outright.
-              onActionMoving={({ row }) => !trackById.get(row.id)?.locked}
-              onActionResizing={({ row }) => !trackById.get(row.id)?.locked}
-              onActionMoveEnd={({ action, row }) => commitGeometry(action, row)}
-              onActionResizeEnd={({ action, row }) => commitGeometry(action, row)}
-              onClickAction={(_e, { action }) => select(action.id)}
-              getActionRender={(action: TimelineAction, row: TimelineRow) => {
-                const info = itemById.get(action.id);
-                const track = trackById.get(row.id);
-                const selected = selectedItemId === action.id;
-                const audioClip = track?.type === 'audio' || info?.waveform != null;
-                const sceneClip = info?.source === 'scene';
-                return (
-                  <div
+            ref={engineRef}
+            onCursorDrag={(time) => setPlayhead(time * fps)}
+            onClickTimeArea={(time) => {
+              setPlayhead(time * fps);
+              window.dispatchEvent(
+                new CustomEvent('studio:seek', { detail: Math.round(time * fps) }),
+              );
+              return false;
+            }}
+            getScaleRender={(scale: number) => (
+              <span className='timeline-scale-label'>
+                {formatFramesAsFullTimecode(scale * fps, fps)}
+              </span>
+            )}
+            // Locked tracks refuse drags and resizes outright.
+            onActionMoving={({ row }) => !trackById.get(row.id)?.locked}
+            onActionResizing={({ row }) => !trackById.get(row.id)?.locked}
+            onActionMoveEnd={({ action, row }) => commitGeometry(action, row)}
+            onActionResizeEnd={({ action, row }) => commitGeometry(action, row)}
+            onClickAction={(_e, { action }) => select(action.id)}
+            getActionRender={(action: TimelineAction, row: TimelineRow) => {
+              const info = itemById.get(action.id);
+              const track = trackById.get(row.id);
+              const selected = selectedItemId === action.id;
+              const audioClip = track?.type === 'audio' || info?.waveform != null;
+              return (
+                <div
+                  className={cn(
+                    'relative h-full w-full overflow-hidden rounded-[3px] border text-[11px] leading-tight',
+                    audioClip
+                      ? 'border-teal-700/70 bg-teal-950'
+                      : info?.source === 'asset' && info.assetKind === 'image'
+                        ? 'border-neutral-400/80 bg-neutral-300'
+                        : info?.source === 'asset' && info.assetKind === 'video'
+                          ? 'border-neutral-500/80 bg-neutral-400'
+                          : (STATUS_COLORS[info?.status ?? 'draft'] ?? STATUS_COLORS.draft),
+                    selected && 'ring-2 ring-amber-300',
+                  )}
+                  title={info?.label}
+                >
+                  {info?.waveform ? (
+                    <Waveform peaks={info.waveform} fps={fps} info={info} />
+                  ) : info?.source === 'asset' && info.assetKind === 'image' && info.assetId ? (
+                    <div
+                      className='pointer-events-none absolute inset-0'
+                      style={{
+                        backgroundImage: `url(/api/assets/${info.assetId}/content)`,
+                        backgroundRepeat: 'repeat-x',
+                        backgroundSize: 'auto 100%',
+                      }}
+                    />
+                  ) : info?.source === 'asset' && info.assetKind === 'video' ? (
+                    <div
+                      className='pointer-events-none absolute inset-0'
+                      style={{
+                        backgroundImage:
+                          'repeating-linear-gradient(90deg, rgba(0,0,0,0.22) 0 3px, rgba(0,0,0,0.05) 3px 8px, rgba(0,0,0,0.22) 8px 11px)',
+                      }}
+                    />
+                  ) : null}
+                  <span
                     className={cn(
-                      'relative h-full w-full overflow-hidden rounded-[3px] border text-[11px] leading-tight',
+                      'pointer-events-none absolute left-1 top-0 flex max-w-[calc(100%-6px)] items-center gap-1 truncate py-0.5 text-[10px] font-medium',
                       audioClip
-                        ? 'border-teal-700/70 bg-teal-950'
-                        : sceneClip
-                          ? SCENE_CLIP_STYLE
-                          : info?.source === 'asset' && info.assetKind === 'image'
-                            ? 'border-neutral-400/80 bg-neutral-300'
-                            : info?.source === 'asset' && info.assetKind === 'video'
-                              ? 'border-neutral-500/80 bg-neutral-400'
-                              : (STATUS_COLORS[info?.status ?? 'draft'] ?? STATUS_COLORS.draft),
-                      selected && 'ring-2 ring-amber-300',
+                        ? 'text-teal-50 drop-shadow'
+                        : info?.source === 'asset'
+                          ? 'text-neutral-900'
+                          : 'text-current',
                     )}
-                    title={info?.label}
                   >
-                    {info?.waveform ? (
-                      <Waveform peaks={info.waveform} fps={fps} info={info} />
-                    ) : info?.source === 'asset' && info.assetKind === 'image' && info.assetId ? (
-                      <div
-                        className='pointer-events-none absolute inset-0'
-                        style={{
-                          backgroundImage: `url(/api/assets/${info.assetId}/content)`,
-                          backgroundRepeat: 'repeat-x',
-                          backgroundSize: 'auto 100%',
-                        }}
-                      />
-                    ) : info?.source === 'asset' && info.assetKind === 'video' ? (
-                      <div
-                        className='pointer-events-none absolute inset-0'
-                        style={{
-                          backgroundImage:
-                            'repeating-linear-gradient(90deg, rgba(0,0,0,0.22) 0 3px, rgba(0,0,0,0.05) 3px 8px, rgba(0,0,0,0.22) 8px 11px)',
-                        }}
-                      />
-                    ) : null}
-                    <span
-                      className={cn(
-                        'pointer-events-none absolute left-1 top-0 flex max-w-[calc(100%-6px)] items-center gap-1 truncate py-0.5 text-[10px] font-medium',
-                        audioClip
-                          ? 'text-teal-50 drop-shadow'
-                          : info?.source === 'asset'
-                            ? 'text-neutral-900'
-                            : 'text-current',
-                      )}
-                    >
-                      {!audioClip && info?.source !== 'asset' ? (
-                        sceneClip ? (
-                          <Film className='h-2.5 w-2.5 shrink-0' />
-                        ) : (
-                          <span
-                            className={cn(
-                              'h-1.5 w-1.5 shrink-0 rounded-full',
-                              STATUS_DOTS[info?.status ?? 'draft'] ?? STATUS_DOTS.draft,
-                            )}
-                          />
-                        )
-                      ) : null}
-                      {audioClip ? '♪ ' : info?.assetKind === 'video' ? '▶ ' : ''}
-                      <span className='truncate'>{info?.label}</span>
-                    </span>
-                    {info &&
-                    ((info.volume != null && info.volume !== 100) || info.effectCount > 0) ? (
+                    {!audioClip && info?.source !== 'asset' ? (
                       <span
                         className={cn(
-                          'pointer-events-none absolute bottom-0.5 right-1 flex shrink-0 gap-1 rounded-full px-1 text-[9px]',
-                          audioClip ? 'bg-black/40 text-teal-100' : 'bg-black/20 text-neutral-900',
+                          'h-1.5 w-1.5 shrink-0 rounded-full',
+                          STATUS_DOTS[info?.status ?? 'draft'] ?? STATUS_DOTS.draft,
                         )}
-                      >
-                        {info.volume != null && info.volume !== 100 ? (
-                          <span title={`Clip volume ${info.volume}%`}>
-                            <Volume2 className='mr-0.5 inline h-2.5 w-2.5' />
-                            {info.volume}%
-                          </span>
-                        ) : null}
-                        {info.effectCount > 0 ? (
-                          <span
-                            title={`${info.effectCount} effect${info.effectCount === 1 ? '' : 's'}`}
-                          >
-                            ✦{info.effectCount}
-                          </span>
-                        ) : null}
-                      </span>
+                      />
                     ) : null}
-                  </div>
-                );
-              }}
-            />
-            {dropPreview ? (
-              <div
-                className='pointer-events-none absolute z-20 flex items-center gap-1 rounded-[3px] border border-indigo-300 bg-indigo-500/50 px-1 py-0.5 text-[10px] font-medium text-indigo-50'
-                style={{
-                  left: dropPreview.left,
-                  top: dropPreview.top,
-                  width: Math.max(18, dropPreview.width),
-                  height: 44 - 4,
-                }}
-              >
-                <Film className='h-3 w-3 shrink-0' />
-                <span className='truncate'>Drop to remix</span>
-              </div>
-            ) : null}
-          </div>
+                    {audioClip ? '♪ ' : info?.assetKind === 'video' ? '▶ ' : ''}
+                    <span className='truncate'>{info?.label}</span>
+                  </span>
+                  {info &&
+                  ((info.volume != null && info.volume !== 100) || info.effectCount > 0) ? (
+                    <span
+                      className={cn(
+                        'pointer-events-none absolute bottom-0.5 right-1 flex shrink-0 gap-1 rounded-full px-1 text-[9px]',
+                        audioClip ? 'bg-black/40 text-teal-100' : 'bg-black/20 text-neutral-900',
+                      )}
+                    >
+                      {info.volume != null && info.volume !== 100 ? (
+                        <span title={`Clip volume ${info.volume}%`}>
+                          <Volume2 className='mr-0.5 inline h-2.5 w-2.5' />
+                          {info.volume}%
+                        </span>
+                      ) : null}
+                      {info.effectCount > 0 ? (
+                        <span
+                          title={`${info.effectCount} effect${info.effectCount === 1 ? '' : 's'}`}
+                        >
+                          ✦{info.effectCount}
+                        </span>
+                      ) : null}
+                    </span>
+                  ) : null}
+                </div>
+              );
+            }}
+          />
         </div>
       </div>
     </div>

@@ -4,7 +4,6 @@ import { NotFoundError } from '@/shared/errors';
 import { env } from '@/env';
 import { job, jobEvent, type JobKind, type JobStatus } from '@/server/db/schema';
 import type { Db } from '@/server/db/db';
-import { attemptKey } from '@/server/jobs/attempts';
 
 export type { JobKind, JobStatus };
 
@@ -59,15 +58,7 @@ export const createJobQueue = (db: Db): JobQueue => ({
       jobId,
       data: { type: 'status', status: 'queued', kind: input.kind },
     });
-    // The idempotency key names the first attempt; retries use #2, #3, …
-    // so a job can never be enqueued twice for the same attempt.
-    await getLitequeQueue().enqueue(
-      { jobId },
-      {
-        numRetries: 0,
-        idempotencyKey: attemptKey(jobId, 1),
-      },
-    );
+    await getLitequeQueue().enqueue({ jobId }, { numRetries: 0 });
     return { jobId };
   },
 

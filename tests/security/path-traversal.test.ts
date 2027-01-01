@@ -3,8 +3,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createDatabase, type StudioDatabase } from '@/server/db/db';
 import { user } from '@/server/db/schema';
-import { type StudioContainer } from '@/server/container';
-import { createTestContainer, createTestFileWorkspace } from '../helpers/remotion-skills';
+import { createContainer, type StudioContainer } from '@/server/container';
+import { createFileWorkspace } from '@/modules/projects/infrastructure/file-workspace';
 import { signPreviewToken, verifyPreviewToken } from '@/server/signed-url';
 import type { Actor } from '@/shared/types';
 import { ForbiddenError } from '@/shared/errors';
@@ -21,7 +21,7 @@ let itemId = '';
 
 beforeAll(async () => {
   database = createDatabase(env.DATABASE_PATH);
-  container = createTestContainer(database.db);
+  container = createContainer(database.db);
   await database.db
     .insert(user)
     .values({
@@ -81,13 +81,6 @@ describe('path traversal guards', () => {
     await expect(
       container.workspace.writeItemFile(projectAbsPath, sceneSlug, itemId, '/tmp/evil.ts', 'x'),
     ).rejects.toThrow(ForbiddenError);
-  });
-
-  it('allows directories with file-like extensions inside an item folder', async () => {
-    await container.workspace.writeItemFile(projectAbsPath, sceneSlug, itemId, 'entry.ts', '');
-    await expect(
-      container.workspace.createItemDirectory(projectAbsPath, sceneSlug, itemId, 'assets.custom'),
-    ).resolves.toBeUndefined();
   });
 
   it('rejects moves and deletes that escape the item folder', async () => {
@@ -150,7 +143,7 @@ describe('path traversal guards', () => {
   it('guards the workspace-level scaffolding APIs', async () => {
     // Creating a workspace directly through the file API is guarded by the
     // command layer; the FileWorkspace itself validates folder ownership on delete.
-    const workspace = createTestFileWorkspace();
+    const workspace = createFileWorkspace();
     await expect(
       workspace.deleteProject('user-other', 'project-other', projectAbsPath),
     ).rejects.toThrow(ForbiddenError);

@@ -30,13 +30,11 @@ export interface RuntimeFactoryDeps {
 /**
  * Picks the agent runtime for a generation job:
  * 1. GitHub-login users: their own Copilot connection (their token, their
- *    selected model) — connected automatically at sign-in. A stored
- *    simulated Copilot connection (offline subscription) runs the
- *    simulated Copilot chat runtime instead.
+ *    selected model) — connected automatically at sign-in.
  * 2. Credential-login users: their saved custom provider key and model
  *    (anthropic, openai, deepseek or gemini).
- * 3. The environment configuration (AGENT_RUNTIME — including the
- *    simulated Copilot subscription, COPILOT_GITHUB_TOKEN, ANTHROPIC_API_KEY).
+ * 3. The environment configuration (AGENT_RUNTIME, COPILOT_GITHUB_TOKEN,
+ *    ANTHROPIC_API_KEY).
  * 4. The local template runtime, so the studio works without any key.
  */
 export const createAgentRuntimeFactory =
@@ -68,9 +66,8 @@ export const createAgentRuntimeFactory =
         const { createCopilotAgentRuntime } = await import('./copilot-agent-runtime');
         return createCopilotAgentRuntime({ gitHubToken: env.COPILOT_GITHUB_TOKEN! });
       }
-      case 'copilot-sim': {
+      case 'copilot-sim':
         return createSimulatedCopilotRuntime({ model: env.COPILOT_SIM_MODEL });
-      }
       case 'anthropic': {
         const { createAnthropicAgentRuntime } = await import('./anthropic-agent-runtime');
         return createAnthropicAgentRuntime();

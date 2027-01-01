@@ -4,7 +4,6 @@ import { createHash } from 'node:crypto';
 import type { StillRenderer } from '../application/ports';
 import type { VideoRenderer } from '@/modules/render/application/ports';
 import { logger } from '@/server/logger';
-import { env } from '@/env';
 
 /** One render at a time: renders are heavy. */
 let renderChain: Promise<unknown> = Promise.resolve();
@@ -21,11 +20,7 @@ const sceneEntry = (projectAbsPath: string, sceneSlug: string): string =>
 const sceneSourceFingerprint = async (srcDir: string): Promise<string> => {
   const files: string[] = [];
   const walk = async (directory: string): Promise<void> => {
-    // A scene whose folder is missing on disk has nothing to hash — the
-    // empty fingerprint lets the caller fail with a proper "entry point
-    // missing" error (and the preview/render self-repair re-scaffold it)
-    // instead of a raw ENOENT.
-    const entries = await fs.readdir(directory, { withFileTypes: true }).catch(() => []);
+    const entries = await fs.readdir(directory, { withFileTypes: true });
     for (const entry of entries) {
       const absPath = path.join(directory, entry.name);
       if (entry.isDirectory()) {
@@ -53,8 +48,7 @@ const clearProjectWebpackCaches = async (
   clearCache: (root: string, environment: 'production') => Promise<void>,
 ): Promise<void> => {
   const scenesDir = path.join(projectAbsPath, 'scenes');
-  // The whole scenes/ folder may be missing (fresh or wiped workspace).
-  const entries = await fs.readdir(scenesDir, { withFileTypes: true }).catch(() => []);
+  const entries = await fs.readdir(scenesDir, { withFileTypes: true });
   await Promise.all(
     entries
       .filter((entry) => entry.isDirectory())
@@ -134,7 +128,6 @@ export const createVideoRenderer = (): VideoRenderer => ({
         codec: 'h264',
         outputLocation: output,
         inputProps: {},
-        concurrency: env.RENDER_CONCURRENCY,
         onProgress: ({ progress }) => onProgress(progress),
       });
       return output;
@@ -222,7 +215,6 @@ export const createVideoRenderer = (): VideoRenderer => ({
         codec: 'h264',
         outputLocation: output,
         inputProps: {},
-        concurrency: env.RENDER_CONCURRENCY,
         onProgress: ({ progress }) => onProgress(progress),
       });
       return output;

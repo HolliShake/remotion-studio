@@ -11,7 +11,6 @@ import {
   readlinkSync,
   readdirSync,
   rmSync,
-  renameSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -198,8 +197,6 @@ const updateEnvValue = (contents, key, value, shouldReplace = () => false) => {
   return contents.replace(pattern, `${key}=${value}`);
 };
 const readEnvValue = (contents, key) => contents.match(new RegExp(`^${key}=(.*)$`, 'm'))?.[1] ?? '';
-const serializeEnvValue = (value) =>
-  /^[A-Za-z0-9_./:@+-]+$/.test(value) ? value : JSON.stringify(value);
 const setLocalUrlPort = (contents, key, port, defaults) =>
   updateEnvValue(
     contents,
@@ -216,44 +213,30 @@ mkdirSync(binDir, { recursive: true });
 cpSync(sourceDir, installDir, { recursive: true, force: true, filter: shouldCopy });
 
 const configFile = path.join(installDir, '.env.production');
-const sourceConfigFile = path.join(sourceDir, '.env.production');
 if (!existsSync(configFile)) {
-  if (existsSync(sourceConfigFile)) {
-    cpSync(sourceConfigFile, configFile);
-  } else {
-    const secret = (await import('node:crypto')).randomBytes(48).toString('base64url');
-    const dataDir = path.join(installDir, 'data');
-    writeFileSync(
-      configFile,
-      [
-        '# Remotion Studio system installation. Keep this file private.',
-        'NODE_ENV=production',
-        'PORT=3210',
-        `DATABASE_PATH=${path.join(dataDir, 'studio.db')}`,
-        `WORKSPACE_ROOT=${path.join(dataDir, 'workspace')}`,
-        `BETTER_AUTH_SECRET=${secret}`,
-        'BETTER_AUTH_URL=http://localhost:3210',
-        'ALLOW_SIGNUP=true',
-        'PREVIEW_PORT=3211',
-        'PREVIEW_ORIGIN=http://localhost:3211',
-        'LOG_LEVEL=info',
-        '',
-      ].join('\n'),
-      { mode: 0o600 },
-    );
-  }
+  const secret = (await import('node:crypto')).randomBytes(48).toString('base64url');
+  const dataDir = path.join(installDir, 'data');
+  writeFileSync(
+    configFile,
+    [
+      '# Remotion Studio system installation. Keep this file private.',
+      'NODE_ENV=production',
+      'PORT=3210',
+      `DATABASE_PATH=${path.join(dataDir, 'studio.db')}`,
+      `WORKSPACE_ROOT=${path.join(dataDir, 'workspace')}`,
+      `BETTER_AUTH_SECRET=${secret}`,
+      'BETTER_AUTH_URL=http://localhost:3210',
+      'ALLOW_SIGNUP=true',
+      'PREVIEW_PORT=3211',
+      'PREVIEW_ORIGIN=http://localhost:3211',
+      'LOG_LEVEL=info',
+      '',
+    ].join('\n'),
+    { mode: 0o600 },
+  );
 }
 
 let config = readFileSync(configFile, 'utf8');
-if (existsSync(sourceConfigFile)) {
-  const sourceValues = parseEnv(readFileSync(sourceConfigFile, 'utf8'));
-  const installedValues = parseEnv(config);
-  for (const [key, value] of Object.entries(sourceValues)) {
-    if (value && !installedValues[key]?.trim()) {
-      config = updateEnvValue(config, key, serializeEnvValue(value), () => true);
-    }
-  }
-}
 let port = readEnvValue(config, 'PORT');
 if (!port || port === '3000') {
   port = '3210';
@@ -328,22 +311,7 @@ const runNpm = (args) => {
 };
 
 process.stdout.write(`Installing Remotion Studio under ${installDir}...\n`);
-const remotionBrowserCache = path.join(installDir, 'node_modules', '.remotion');
-const preservedBrowserCache = path.join(installDir, '.remotion-browser-cache');
-if (!existsSync(preservedBrowserCache) && existsSync(remotionBrowserCache)) {
-  renameSync(remotionBrowserCache, preservedBrowserCache);
-}
 runNpm(['ci', '--include=dev']);
-if (existsSync(preservedBrowserCache)) {
-  mkdirSync(path.dirname(remotionBrowserCache), { recursive: true });
-  if (existsSync(remotionBrowserCache)) {
-    cpSync(preservedBrowserCache, remotionBrowserCache, { recursive: true, force: true });
-    rmSync(preservedBrowserCache, { recursive: true, force: true });
-  } else {
-    renameSync(preservedBrowserCache, remotionBrowserCache);
-  }
-}
-runNpm(['run', 'remotion:browser:ensure']);
 runNpm(['run', 'build']);
 
 const launcher = path.join(installDir, 'bin', 'remotionstudio.mjs');

@@ -1,321 +1,204 @@
-import { randomUUID } from 'node:crypto';
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { createInterface } from 'node:readline';
-import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
-import { fileURLToPath } from 'node:url';
-import { mkdtemp, readFile, rm, unlink } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { existsSync, promises as fs } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import type { AudioGenerator, AudioGeneratorInfo } from '../application/ports';
+import { createTtsAudioGenerator } from './audio-generator';
+import { env } from '@/env';
 import { logger } from '@/server/logger';
 
-export interface QvacTtsOptions {
-  modelDir: string;
-  referenceAudio?: string;
-  language: string;
-  useGpu: boolean;
-}
-
-interface HelperResult {
-  type: 'result';
-  id: string;
-  sampleRate?: number;
-  samples?: number;
-  error?: string;
-}
-
-interface PendingResult {
-  resolve: (value: { sampleRate: number; samples: number }) => void;
-  reject: (error: Error) => void;
-  signal: AbortSignal;
-  onAbort: () => void;
-}
-
-const require = createRequire(import.meta.url);
-const helperPath = fileURLToPath(
-  new URL('../../../../scripts/qvac-tts-worker.cjs', import.meta.url),
-);
-const bareBinary = path.join(path.dirname(require.resolve('bare')), 'bin', 'bare');
+const WORKER_FILE = path.join('scripts', 'qvac-tts-worker.mjs');
+/** Registry model the worker downloads when no local GGUF is configured. */
+export const DEFAULT_QVAC_MODEL = 'TTS_EN_SUPERTONIC_Q8_0';
 
 const abortError = (signal: AbortSignal): Error =>
   signal.reason instanceof Error ? signal.reason : new Error('Audio generation was cancelled.');
 
-export class QvacTtsClient {
-  private child: ChildProcessWithoutNullStreams | null = null;
-  private outputDir: string | null = null;
-  private startupPromise: Promise<void> | null = null;
-  private ready = false;
-  private stderrTail = '';
-  private readonly pending = new Map<string, PendingResult>();
-  private queue: Promise<void> = Promise.resolve();
-
-  constructor(private readonly options: QvacTtsOptions) {}
-
-  synthesize(
-    text: string,
-    signal: AbortSignal,
-  ): Promise<{ bytes: Uint8Array; durationMs: number }> {
-    const result = this.queue.then(() => this.synthesizeOne(text, signal));
-    this.queue = result.then(
-      () => undefined,
-      () => undefined,
-    );
-    return result;
+/**
+ * Locates the worker script without `require.resolve`: this file is compiled
+ * into a Next.js server bundle, where `require.resolve` does not return a
+ * filesystem path. The studio is always started from its project root
+ * (`next dev`, `next start`, the system launcher), so walking up from the
+ * working directory finds `scripts/qvac-tts-worker.mjs`; the
+ * QVAC_TTS_WORKER_PATH variable overrides the lookup.
+ */
+export const resolveWorkerPath = (cwd: string = process.cwd()): string | undefined => {
+  if (env.QVAC_TTS_WORKER_PATH) return path.resolve(env.QVAC_TTS_WORKER_PATH);
+  let dir = cwd;
+  for (let depth = 0; depth < 8; depth += 1) {
+    const candidate = path.join(dir, WORKER_FILE);
+    if (existsSync(candidate)) return candidate;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
   }
+  return undefined;
+};
 
-  private async synthesizeOne(
-    text: string,
-    signal: AbortSignal,
-  ): Promise<{ bytes: Uint8Array; durationMs: number }> {
-    if (signal.aborted) throw abortError(signal);
-    await this.ensureStarted();
-    if (signal.aborted) throw abortError(signal);
-    const outputDir = this.outputDir;
-    if (!outputDir) throw new Error('The local TTS helper has no output directory.');
-
-    const id = randomUUID();
-    const result = await new Promise<{ sampleRate: number; samples: number }>((resolve, reject) => {
-      if (signal.aborted) {
-        reject(abortError(signal));
-        return;
-      }
-      const child = this.child;
-      if (!child || !this.ready) {
-        reject(new Error('The local TTS helper is not running.'));
-        return;
-      }
-
-      const onAbort = (): void => {
-        try {
-          child.stdin.write(`${JSON.stringify({ type: 'cancel', id })}\n`);
-        } catch {
-          reject(abortError(signal));
-        }
-      };
-      this.pending.set(id, { resolve, reject, signal, onAbort });
-      signal.addEventListener('abort', onAbort, { once: true });
-
-      try {
-        child.stdin.write(`${JSON.stringify({ type: 'synthesize', id, text })}\n`);
-      } catch (error) {
-        this.pending.delete(id);
-        signal.removeEventListener('abort', onAbort);
-        reject(error instanceof Error ? error : new Error(String(error)));
-      }
-    });
-
-    const outputPath = path.join(outputDir, `${id}.wav`);
-    try {
-      const bytes = new Uint8Array(await readFile(outputPath));
-      return {
-        bytes,
-        durationMs: Math.round((result.samples / result.sampleRate) * 1000),
-      };
-    } finally {
-      try {
-        await unlink(outputPath);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-          logger.warn({ error, outputPath }, 'could not remove temporary TTS WAV');
-        }
-      }
+type WorkerResult =
+  | {
+      ok: true;
+      sampleRate: number;
+      samples: number;
+      durationMs: number;
+      engine: string;
     }
-  }
+  | { ok: false; error: string };
 
-  private async ensureStarted(): Promise<void> {
-    if (this.child && this.ready) return;
-    if (!this.startupPromise) {
-      this.startupPromise = this.start().catch((error: unknown) => {
-        this.startupPromise = null;
-        throw error;
-      });
-    }
-    await this.startupPromise;
-  }
+/**
+ * Local text-to-speech with GGUF models through the QVAC SDK.
+ *
+ * The SDK runs in a short-lived Node.js child process (`scripts/qvac-tts-worker.mjs`):
+ * it loads native addons that must stay out of the Next.js bundle, and each
+ * job gets a fresh process so a model crash can never take the studio down.
+ * No `bare` binary is needed — on Node.js the SDK starts its own runtime.
+ */
+export const createQvacTtsAudioGenerator = (): AudioGenerator => {
+  const workerPath = resolveWorkerPath();
+  const sdkInstalled = workerPath
+    ? existsSync(path.join(path.dirname(path.dirname(workerPath)), 'node_modules', '@qvac', 'sdk'))
+    : false;
+  const model = env.QVAC_TTS_MODEL ?? DEFAULT_QVAC_MODEL;
+  const engine = env.QVAC_TTS_ENGINE;
 
-  private async start(): Promise<void> {
-    const helperOutputDir = await mkdtemp(path.join(tmpdir(), 'qvac-tts-'));
-    this.outputDir = helperOutputDir;
+  const info: AudioGeneratorInfo = {
+    provider: 'qvac',
+    model,
+    engine,
+    language: env.QVAC_TTS_LANGUAGE,
+    voice: env.QVAC_TTS_VOICE,
+  };
 
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      QVAC_TTS_MODEL_DIR: path.resolve(this.options.modelDir),
-      QVAC_TTS_OUTPUT_DIR: helperOutputDir,
-      QVAC_TTS_LANGUAGE: this.options.language,
-      QVAC_TTS_USE_GPU: String(this.options.useGpu),
-    };
-    if (this.options.referenceAudio) {
-      env.QVAC_TTS_REFERENCE_AUDIO = path.resolve(this.options.referenceAudio);
-    } else {
-      delete env.QVAC_TTS_REFERENCE_AUDIO;
-    }
+  const missing = !workerPath
+    ? `The speech worker script (${WORKER_FILE}) was not found. Set QVAC_TTS_WORKER_PATH.`
+    : !sdkInstalled
+      ? 'The local speech engine (@qvac/sdk) is not installed. Run `npm install` in the studio folder.'
+      : undefined;
 
-    const child = spawn(process.execPath, [bareBinary, helperPath], {
-      cwd: process.cwd(),
-      env,
-      stdio: 'pipe',
-    });
-    this.child = child;
-    this.stderrTail = '';
+  return {
+    name: 'qvac-local-tts',
+    configured: missing === undefined,
+    info,
+    detail:
+      missing ??
+      `Local ${engine} model ${model === DEFAULT_QVAC_MODEL && !env.QVAC_TTS_MODEL ? `${model} (QVAC registry)` : path.basename(model)}`,
 
-    await new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const finish = (error?: Error): void => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(startupTimeout);
-        if (error) reject(error);
-        else resolve();
-      };
-      const startupTimeout = setTimeout(() => {
-        child.stdin.end();
-        finish(new Error('Timed out loading the local Chatterbox TTS model.'));
-      }, 5 * 60_000);
-      startupTimeout.unref();
-
-      const lines = createInterface({ input: child.stdout });
-      lines.on('line', (line) => {
-        let message: {
-          type?: string;
-          id?: string;
-          error?: string;
-          sampleRate?: number;
-          samples?: number;
-        };
-        try {
-          message = JSON.parse(line) as typeof message;
-        } catch (error) {
-          logger.warn({ error, line }, 'invalid response from local TTS helper');
-          return;
-        }
-
-        if (message.type === 'ready') {
-          this.ready = true;
-          finish();
-          return;
-        }
-        if (message.type === 'startup-error') {
-          finish(new Error(message.error || 'The local Chatterbox TTS helper failed to start.'));
-          return;
-        }
-        if (message.type === 'result' && message.id) {
-          this.resolveResult(message as HelperResult);
-          return;
-        }
-        if (message.type === 'error') {
-          logger.warn({ error: message.error }, 'local TTS helper reported a protocol error');
-        }
-      });
-
-      child.stderr.on('data', (chunk: Buffer) => {
-        this.stderrTail = `${this.stderrTail}${chunk.toString()}`.slice(-4000);
-      });
-      child.stdin.on('error', (error) => this.handleExit(child, error));
-      child.once('error', (error) => {
-        finish(error);
-        this.handleExit(child, error);
-      });
-      child.once('exit', (code, signal) => {
-        const detail = this.stderrTail ? `: ${this.stderrTail.trim()}` : '';
-        finish(
-          new Error(
-            `The local Chatterbox TTS helper exited before it was ready (code ${code ?? signal})${detail}`,
-          ),
-        );
-        this.handleExit(child, new Error('The local Chatterbox TTS helper exited.'));
-      });
-    });
-  }
-
-  private resolveResult(message: HelperResult): void {
-    const pending = this.pending.get(message.id);
-    if (!pending) return;
-    this.pending.delete(message.id);
-    pending.signal.removeEventListener('abort', pending.onAbort);
-
-    if (pending.signal.aborted) {
-      pending.reject(abortError(pending.signal));
-    } else if (message.error) {
-      pending.reject(new Error(message.error));
-    } else if (!message.sampleRate || !message.samples) {
-      pending.reject(new Error('The local TTS helper returned an invalid audio result.'));
-    } else {
-      pending.resolve({ sampleRate: message.sampleRate, samples: message.samples });
-    }
-  }
-
-  private handleExit(child: ChildProcessWithoutNullStreams, error: Error): void {
-    if (this.child !== child) return;
-    this.child = null;
-    this.ready = false;
-    this.startupPromise = null;
-    for (const [id, pending] of this.pending) {
-      this.pending.delete(id);
-      pending.signal.removeEventListener('abort', pending.onAbort);
-      pending.reject(error);
-    }
-    const outputDir = this.outputDir;
-    this.outputDir = null;
-    if (outputDir) {
-      void rm(outputDir, { recursive: true, force: true }).catch((cleanupError: unknown) =>
-        logger.warn({ error: cleanupError, outputDir }, 'could not remove temporary TTS directory'),
+    async generate(request, signal) {
+      if (missing || !workerPath) throw new Error(missing ?? 'The speech worker is missing.');
+      const outputPath = path.join(
+        await fs.mkdtemp(path.join(os.tmpdir(), 'studio-tts-')),
+        'speech.wav',
       );
-    }
-  }
+      const workDir = path.dirname(outputPath);
+      const cleanup = () => fs.rm(workDir, { recursive: true, force: true });
 
-  async stop(): Promise<void> {
-    let child = this.child;
-    if (!child) {
-      await this.queue;
-      child = this.child;
-    }
-    if (!child) return;
+      const worker = spawn(process.execPath, [workerPath], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: { ...process.env },
+      });
+      let timedOut = false;
+      // Model downloads can be long; the worker gets a generous overall limit.
+      const timeout = setTimeout(() => {
+        timedOut = true;
+        worker.kill('SIGKILL');
+      }, env.QVAC_TTS_TIMEOUT_MS);
 
-    for (const [id, pending] of this.pending) {
+      let stdout = '';
+      let stderr = '';
+      worker.stdout.setEncoding('utf8');
+      worker.stderr.setEncoding('utf8');
+      worker.stdout.on('data', (chunk: string) => {
+        stdout += chunk;
+      });
+      worker.stderr.on('data', (chunk: string) => {
+        stderr = `${stderr}${chunk}`.slice(-8_000);
+        for (const line of chunk.split('\n')) {
+          if (line.trim()) logger.debug({ worker: 'qvac-tts' }, line.trim().slice(0, 500));
+        }
+      });
+
+      const onAbort = () => worker.kill('SIGTERM');
+      signal.addEventListener('abort', onAbort, { once: true });
+      if (signal.aborted) worker.kill('SIGTERM');
+      worker.stdin.end(
+        JSON.stringify({
+          ...request,
+          modelSrc: request.model ?? model,
+          engine: request.engine ?? engine,
+          outputPath,
+        }),
+      );
+
+      let exit: { code: number | null; signal: NodeJS.Signals | null };
       try {
-        child.stdin.write(`${JSON.stringify({ type: 'cancel', id })}\n`);
+        exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+          (resolve, reject) => {
+            worker.on('error', reject);
+            worker.on('close', (code, signalName) => resolve({ code, signal: signalName }));
+          },
+        );
       } catch (error) {
-        logger.warn({ error }, 'could not cancel local TTS synthesis during shutdown');
+        worker.kill('SIGKILL');
+        throw new Error(
+          `Local speech generation could not start: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      } finally {
+        clearTimeout(timeout);
+        signal.removeEventListener('abort', onAbort);
       }
-      this.pending.delete(id);
-      pending.signal.removeEventListener('abort', pending.onAbort);
-      pending.reject(new Error('The local TTS helper is shutting down.'));
-    }
-    await Promise.race([this.queue, new Promise<void>((resolve) => setTimeout(resolve, 5000))]);
 
-    const exited = new Promise<void>((resolve) => {
-      if (child.exitCode !== null || child.signalCode !== null) resolve();
-      else child.once('close', () => resolve());
-    });
-    child.stdin.end();
-    await Promise.race([exited, new Promise<void>((resolve) => setTimeout(resolve, 5000))]);
-    if (child.exitCode === null && child.signalCode === null) {
-      child.kill('SIGTERM');
-      await Promise.race([exited, new Promise<void>((resolve) => setTimeout(resolve, 1000))]);
-    }
-    if (this.child === child) this.handleExit(child, new Error('The local TTS helper stopped.'));
-  }
-}
+      if (signal.aborted) {
+        await cleanup();
+        throw abortError(signal);
+      }
 
-let sharedClient: QvacTtsClient | undefined;
-let stopPromise: Promise<void> | undefined;
+      const lastLine = stdout.trim().split('\n').pop() ?? '';
+      let result: WorkerResult | undefined;
+      try {
+        result = JSON.parse(lastLine) as WorkerResult;
+      } catch {
+        result = undefined;
+      }
 
-export const synthesizeWithQvac = (
-  options: QvacTtsOptions,
-  text: string,
-  signal: AbortSignal,
-): Promise<{ bytes: Uint8Array; durationMs: number }> => {
-  sharedClient ??= new QvacTtsClient(options);
-  return sharedClient.synthesize(text, signal);
+      if (timedOut || exit.code !== 0 || !result || !result.ok) {
+        await cleanup();
+        const reason =
+          result && !result.ok ? result.error : (stderr.trim().split('\n').pop() ?? '');
+        throw new Error(
+          timedOut
+            ? `Local speech generation timed out after ${Math.round(env.QVAC_TTS_TIMEOUT_MS / 1000)}s.`
+            : reason
+              ? `Local speech generation failed: ${reason}`
+              : `Local speech generation failed (worker exit ${exit.code ?? exit.signal}).`,
+        );
+      }
+
+      try {
+        const bytes = new Uint8Array(await fs.readFile(outputPath));
+        return { bytes, mimeType: 'audio/wav', durationMs: result.durationMs };
+      } finally {
+        await cleanup();
+      }
+    },
+  };
 };
 
-export const stopQvacTtsHelper = async (): Promise<void> => {
-  if (stopPromise) return stopPromise;
-  const client = sharedClient;
-  sharedClient = undefined;
-  stopPromise = client?.stop() ?? Promise.resolve();
-  try {
-    await stopPromise;
-  } finally {
-    stopPromise = undefined;
+/**
+ * The speech provider the studio uses: `AUDIO_TTS_PROVIDER` picks one
+ * explicitly; "auto" prefers the OpenAI-compatible endpoint when it is fully
+ * configured and falls back to the local GGUF engine (which needs no key).
+ */
+export const createAudioGenerator = (): AudioGenerator => {
+  const openai = createTtsAudioGenerator();
+  const qvac = createQvacTtsAudioGenerator();
+  switch (env.AUDIO_TTS_PROVIDER) {
+    case 'openai':
+      return openai;
+    case 'qvac':
+      return qvac;
+    default:
+      return openai.configured ? openai : qvac;
   }
 };
+
+export const isTtsAudioConfigured = (): boolean => createAudioGenerator().configured;

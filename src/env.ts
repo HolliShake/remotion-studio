@@ -17,28 +17,39 @@ export const env = createEnv({
     PREVIEW_PORT: z.coerce.number().int().min(1).max(65535).default(3057),
     PREVIEW_ORIGIN: z.string().optional(),
     AGENT_RUNTIME: z.enum(['copilot', 'copilot-sim', 'anthropic', 'local']).optional(),
+    COPILOT_SIM_MODEL: z.string().default('gpt-4.1'),
     GITHUB_CLIENT_ID: z.string().optional(),
     GITHUB_CLIENT_SECRET: z.string().optional(),
     COPILOT_GITHUB_TOKEN: z.string().optional(),
-    /** Model of the simulated Copilot subscription when AGENT_RUNTIME=copilot-sim. */
-    COPILOT_SIM_MODEL: z.string().optional(),
     ANTHROPIC_API_KEY: z.string().optional(),
     ANTHROPIC_MODEL: z.string().default('claude-sonnet-4-20250514'),
-    AUDIO_TTS_PROVIDER: z.enum(['openai-compatible', 'qvac-ggml']).default('openai-compatible'),
     AUDIO_TTS_BASE_URL: z.string().optional(),
     AUDIO_TTS_API_KEY: z.string().optional(),
     AUDIO_TTS_MODEL: z.string().default('gpt-4o-mini-tts'),
     AUDIO_TTS_VOICE: z.string().default('alloy'),
-    QVAC_TTS_MODEL_DIR: z.string().default('./data/tts-models/chatterbox'),
-    QVAC_TTS_REFERENCE_AUDIO: z.string().optional(),
-    QVAC_TTS_LANGUAGE: z.string().default('en'),
-    QVAC_TTS_USE_GPU: z
-      .string()
-      .default('false')
-      .transform((value) => value.trim().toLowerCase() === 'true' || value.trim() === '1'),
+    // ── Speech provider ──────────────────────────────────────────────────────
+    // "auto": the OpenAI-compatible endpoint when it is fully configured,
+    // otherwise the local QVAC engine (GGUF models, no API key needed).
+    AUDIO_TTS_PROVIDER: z.enum(['auto', 'openai', 'qvac']).default('auto'),
+    // Local QVAC engine: path to a .gguf file, or the name of a registry model
+    // (e.g. TTS_EN_SUPERTONIC_Q8_0, downloaded once and cached under ~/.qvac).
+    QVAC_TTS_MODEL: z.string().optional(),
+    QVAC_TTS_S3GEN_MODEL: z.string().optional(),
+    QVAC_TTS_ENGINE: z
+      .enum(['supertonic', 'chatterbox', 'parler', 'cosyvoice3', 'audio8', 'moss', 'qwen3-tts'])
+      .default('supertonic'),
+    QVAC_TTS_LANGUAGE: z.string().min(2).max(16).default('en'),
+    QVAC_TTS_VOICE: z.string().optional(),
+    QVAC_TTS_SPEED: z.coerce.number().positive().max(4).optional(),
+    QVAC_TTS_TIMEOUT_MS: z.coerce
+      .number()
+      .int()
+      .positive()
+      .default(15 * 60_000),
+    QVAC_TTS_WORKER_PATH: z.string().optional(),
+    // Custom voice presets as a JSON array; see README "Voice presets".
+    TTS_VOICE_PRESETS: z.string().optional(),
     MAX_UPLOAD_MB: z.coerce.number().int().positive().default(100),
-    // A job that fails (or crashes the worker) this many times is quarantined
-    // as a poison pill instead of being retried, so the queue always drains.
     JOB_MAX_ATTEMPTS: z.coerce.number().int().positive().default(3),
     RENDER_CONCURRENCY: z.coerce.number().int().positive().default(1),
     RENDER_ALLOW_DRAFT: z
@@ -65,21 +76,26 @@ export const env = createEnv({
     PREVIEW_PORT: process.env.PREVIEW_PORT,
     PREVIEW_ORIGIN: process.env.PREVIEW_ORIGIN,
     AGENT_RUNTIME: process.env.AGENT_RUNTIME,
+    COPILOT_SIM_MODEL: process.env.COPILOT_SIM_MODEL,
     GITHUB_CLIENT_ID: process.env.GITHUB_CLIENT_ID,
     GITHUB_CLIENT_SECRET: process.env.GITHUB_CLIENT_SECRET,
     COPILOT_GITHUB_TOKEN: process.env.COPILOT_GITHUB_TOKEN,
-    COPILOT_SIM_MODEL: process.env.COPILOT_SIM_MODEL,
     ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
     ANTHROPIC_MODEL: process.env.ANTHROPIC_MODEL,
-    AUDIO_TTS_PROVIDER: process.env.AUDIO_TTS_PROVIDER,
     AUDIO_TTS_BASE_URL: process.env.AUDIO_TTS_BASE_URL,
     AUDIO_TTS_API_KEY: process.env.AUDIO_TTS_API_KEY,
     AUDIO_TTS_MODEL: process.env.AUDIO_TTS_MODEL,
     AUDIO_TTS_VOICE: process.env.AUDIO_TTS_VOICE,
-    QVAC_TTS_MODEL_DIR: process.env.QVAC_TTS_MODEL_DIR,
-    QVAC_TTS_REFERENCE_AUDIO: process.env.QVAC_TTS_REFERENCE_AUDIO,
+    AUDIO_TTS_PROVIDER: process.env.AUDIO_TTS_PROVIDER,
+    QVAC_TTS_MODEL: process.env.QVAC_TTS_MODEL,
+    QVAC_TTS_S3GEN_MODEL: process.env.QVAC_TTS_S3GEN_MODEL,
+    QVAC_TTS_ENGINE: process.env.QVAC_TTS_ENGINE,
     QVAC_TTS_LANGUAGE: process.env.QVAC_TTS_LANGUAGE,
-    QVAC_TTS_USE_GPU: process.env.QVAC_TTS_USE_GPU,
+    QVAC_TTS_VOICE: process.env.QVAC_TTS_VOICE,
+    QVAC_TTS_SPEED: process.env.QVAC_TTS_SPEED,
+    QVAC_TTS_TIMEOUT_MS: process.env.QVAC_TTS_TIMEOUT_MS,
+    QVAC_TTS_WORKER_PATH: process.env.QVAC_TTS_WORKER_PATH,
+    TTS_VOICE_PRESETS: process.env.TTS_VOICE_PRESETS,
     MAX_UPLOAD_MB: process.env.MAX_UPLOAD_MB,
     JOB_MAX_ATTEMPTS: process.env.JOB_MAX_ATTEMPTS,
     RENDER_CONCURRENCY: process.env.RENDER_CONCURRENCY,

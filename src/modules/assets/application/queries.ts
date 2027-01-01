@@ -16,15 +16,17 @@ export const listAssets =
   };
 
 /**
- * Serves the raw bytes of an image asset for timeline thumbnails. Images
- * only: audio and video can be large and have no inline use yet.
+ * Serves the raw bytes of an asset: images for timeline thumbnails and
+ * audio for previewing uploaded or generated speech.
  */
 export const getAssetContent =
   (deps: { assets: AssetRepository; projects: ProjectRepository; store: AssetStore }) =>
   async (actor: Actor, assetId: string): Promise<{ bytes: Uint8Array; mimeType: string }> => {
     const asset = await deps.assets.findByIdForUser(actor, assetId);
     if (!asset) throw new NotFoundError('asset');
-    if (asset.kind !== 'image') throw new BadRequestError('Only image assets have inline content.');
+    if (asset.kind !== 'image' && asset.kind !== 'audio') {
+      throw new BadRequestError('Only image and audio assets have inline content.');
+    }
     const project = await deps.projects.findByIdForUser(actor, asset.projectId);
     if (!project) throw new NotFoundError('project');
     const bytes = await fs.readFile(deps.store.absPath(project.projectAbsPath, asset.relativePath));

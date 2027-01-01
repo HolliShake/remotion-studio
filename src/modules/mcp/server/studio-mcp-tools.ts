@@ -7,7 +7,7 @@ import type { CommandResult } from '@/shared/result';
 import type { StudioContainer } from '@/server/container';
 import { EFFECT_CATALOG } from '@/modules/effects/domain/effects-catalog';
 import { findRenderBlockers, type PreflightScene } from '@/modules/render/application/preflight';
-import { isTtsAudioConfigured } from '@/modules/assets/infrastructure/audio-generator';
+import { isTtsAudioConfigured } from '@/modules/assets/infrastructure/qvac-tts-client';
 import { env } from '@/env';
 import { defineTool } from './tool-kit';
 

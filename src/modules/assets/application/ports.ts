@@ -58,6 +58,29 @@ export type AudioGenerationRequest = {
   text: string;
   sceneTitle: string;
   itemPrompt: string;
+  /** Per-request voice and speed; the provider's defaults apply when omitted. */
+  voice?: string | undefined;
+  speed?: number | undefined;
+  language?: string | undefined;
+  /** A preset may switch the local engine/model or the hosted model. */
+  engine?: string | undefined;
+  model?: string | undefined;
+};
+
+export type GeneratedAudio = {
+  bytes: Uint8Array;
+  mimeType: string;
+  /** Audio length, when the provider reports it; probed from the file otherwise. */
+  durationMs: number | null;
+};
+
+/** What a speech provider is and how it is currently set up. */
+export type AudioGeneratorInfo = {
+  readonly provider: 'openai' | 'qvac';
+  readonly model: string;
+  readonly engine?: string | undefined;
+  readonly language?: string | undefined;
+  readonly voice?: string | undefined;
 };
 
 /**
@@ -67,17 +90,8 @@ export type AudioGenerationRequest = {
 export interface AudioGenerator {
   readonly name: string;
   readonly configured: boolean;
-  generate(
-    request: AudioGenerationRequest,
-    signal: AbortSignal,
-  ): Promise<{
-    bytes: Uint8Array;
-    mimeType: string;
-    durationMs: number;
-  }>;
-}
-
-export interface AudioGenerationCapability {
-  available: boolean;
-  provider: string;
+  /** Why the provider is (not) configured, shown in the UI and MCP. */
+  readonly detail: string;
+  readonly info: AudioGeneratorInfo;
+  generate(request: AudioGenerationRequest, signal: AbortSignal): Promise<GeneratedAudio>;
 }

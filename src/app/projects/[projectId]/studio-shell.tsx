@@ -14,7 +14,6 @@ import { OperationsPanel } from '@/modules/agent/ui/operations-panel';
 import { TimelinePanel } from '@/modules/timeline/ui/timeline-panel';
 import { AiSettings } from '@/modules/ai-settings/ui/ai-settings';
 import { ProjectDialog } from '@/modules/projects/ui/project-dialog';
-import { useProjectSync } from '@/modules/projects/ui/use-project-sync';
 import { api } from '@/shared/api-client';
 import { Button } from '@/shared/ui/button';
 import type { SceneDTO } from '@/modules/scenes/application/queries';
@@ -41,9 +40,6 @@ export function StudioShell({
   const [operationsOpen, setOperationsOpen] = useState(false);
   const activeSceneId = useTimelineStore((s) => s.activeSceneId);
   const setActiveScene = useTimelineStore((s) => s.setActiveScene);
-  // Background jobs (generation, Autopilot, audio, builds) refresh the UI by
-  // themselves through the project event stream — no manual reload needed.
-  useProjectSync(project.id);
   const { data } = useQuery({
     queryKey: ['scenes', project.id],
     queryFn: () => api.get<{ scenes: SceneDTO[] }>(`/api/projects/${project.id}/scenes`),
@@ -111,7 +107,7 @@ export function StudioShell({
                     <ScenesPanel scenes={scenes} projectId={project.id} />
                   </div>
                   <div className='h-1/2 min-h-0 border-t border-border'>
-                    <AssetsPanel projectId={project.id} />
+                    <AssetsPanel projectId={project.id} sceneId={activeScene.id} />
                   </div>
                 </div>
               </Panel>

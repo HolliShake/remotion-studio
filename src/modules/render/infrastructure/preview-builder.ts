@@ -3,7 +3,7 @@ import path from 'node:path';
 import { build, type Plugin } from 'esbuild';
 import type { PreviewBuilder } from '../application/ports';
 
-const ALLOWED_PACKAGES = ['remotion', 'react', 'react-dom', 'three', '@react-three/fiber'];
+const ALLOWED_PACKAGES = ['remotion', 'react', 'react-dom'];
 
 /**
  * Rejects imports outside the allowed package list — but only for imports
@@ -26,7 +26,7 @@ const createImportGuard = (projectRoot: string): Plugin => ({
       return {
         errors: [
           {
-            text: `Import "${spec}" is not allowed in preview bundles. Only remotion, @remotion/*, react, three, @react-three/fiber and relative files can be imported.`,
+            text: `Import "${spec}" is not allowed in preview bundles. Only remotion, @remotion/*, react and relative files can be imported.`,
           },
         ],
       };
@@ -52,10 +52,9 @@ const INDEX_HTML = `<!doctype html>
  * `@remotion/player`, written to `<project>/.preview/<sceneId>/`.
  */
 export const createPreviewBuilder = (): PreviewBuilder => ({
-  async build(input, onProgress) {
+  async build(input) {
     const projectRoot = input.projectAbsPath;
     const outDir = path.join(projectRoot, '.preview', input.sceneId);
-    await onProgress?.('Preparing preview entry point.');
     await fs.mkdir(outDir, { recursive: true });
 
     const mountRuntime = path.join(__dirname, 'preview-runtime', 'mount.tsx');
@@ -76,25 +75,6 @@ export const createPreviewBuilder = (): PreviewBuilder => ({
     const entryPath = path.join(outDir, 'entry.tsx');
     await fs.writeFile(entryPath, entry, 'utf8');
 
-    let loadedModules = 0;
-    let lastProgressAt = 0;
-    const progressPlugin: Plugin = {
-      name: 'studio-preview-progress',
-      setup(build) {
-        build.onLoad({ filter: /.*/ }, async (args) => {
-          loadedModules += 1;
-          const now = Date.now();
-          if (onProgress && (loadedModules === 1 || now - lastProgressAt >= 750)) {
-            lastProgressAt = now;
-            const modulePath = path.relative(projectRoot, args.path) || path.basename(args.path);
-            await onProgress(`Bundling module ${loadedModules}: ${modulePath}`);
-          }
-          return null;
-        });
-      },
-    };
-
-    await onProgress?.('Bundling scene and dependencies.');
     await build({
       entryPoints: [entryPath],
       bundle: true,
@@ -114,11 +94,10 @@ export const createPreviewBuilder = (): PreviewBuilder => ({
         }),
         'process.env.NODE_ENV': '"production"',
       },
-      plugins: [createImportGuard(path.resolve(projectRoot)), progressPlugin],
+      plugins: [createImportGuard(path.resolve(projectRoot))],
       logLevel: 'silent',
     });
 
-    await onProgress?.('Writing preview player files.');
     await fs.writeFile(path.join(outDir, 'index.html'), INDEX_HTML, 'utf8');
     // The entry is only needed for the build.
     await fs.rm(entryPath, { force: true });

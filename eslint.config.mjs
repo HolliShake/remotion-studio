@@ -2,6 +2,7 @@ import { defineConfig, globalIgnores } from 'eslint/config';
 import nextVitals from 'eslint-config-next/core-web-vitals';
 import nextTs from 'eslint-config-next/typescript';
 import stylistic from '@stylistic/eslint-plugin';
+import boundaries from 'eslint-plugin-boundaries';
 
 export default defineConfig([
   ...nextVitals,
@@ -36,18 +37,5 @@ export default defineConfig([
       '@typescript-eslint/no-unsafe-assignment': 'off',
     },
   },
-  // The teaser's clip files are template fragments composed by
-  // scripts/teaser/build.mjs; the studio's own typechecker verifies the
-  // composed components when they are submitted over MCP.
-  globalIgnores([
-    '.next/**',
-    'next-env.d.ts',
-    'drizzle/**',
-    'data/**',
-    '.tmp/**',
-    'node_modules/**',
-    'scripts/teaser/clips/**',
-    'scripts/teaser/prelude.ts',
-    'scripts/teaser/output/**',
-  ]),
+  globalIgnores(['.next/**', 'next-env.d.ts', 'drizzle/**', 'data/**', '.tmp/**', 'node_modules/**']),
 ]);

@@ -4,11 +4,10 @@ import {
   projectRootTsx,
   type RootCompositionScene,
 } from '@/modules/timeline/domain/root-templates';
-import { AGENT_SYSTEM_PROMPT, buildAgentSystemPrompt } from '@/modules/agent/domain/agent';
-import { createTestFileWorkspace } from '../helpers/remotion-skills';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { SceneEntity } from '@/modules/scenes/domain/scene';
+import { createTestFileWorkspace } from '../helpers/remotion-skills';
 
 /**
  * The project workspace is one Remotion project whose Root holds every
@@ -65,50 +64,28 @@ describe('project root template', () => {
   });
 });
 
-describe('workspace scaffolds one Remotion project', () => {
+describe('workspace scaffolds Remotion scenes', () => {
   const workspace = createTestFileWorkspace();
 
-  it('scaffolds a project that is itself a Remotion (+ three.js) project', async () => {
+  it('scaffolds the project workspace and its shared runtime dependencies', async () => {
     const { projectAbsPath } = await workspace.scaffoldProject('user-root', 'project-root-1');
     const pkg = JSON.parse(await fs.readFile(path.join(projectAbsPath, 'package.json'), 'utf8'));
-    expect(pkg.dependencies.remotion).toBeDefined();
-    expect(pkg.dependencies['@remotion/three']).toBeDefined();
-    expect(pkg.dependencies.three).toBeDefined();
-    expect(pkg.dependencies['@remotion/transitions']).toBeDefined();
-    expect(await fs.readFile(path.join(projectAbsPath, 'remotion.config.ts'), 'utf8')).toContain(
-      'setPublicDir',
-    );
-    expect(await fs.readFile(path.join(projectAbsPath, 'src', 'index.ts'), 'utf8')).toContain(
-      'registerRoot',
-    );
-    const skill = await fs.readFile(
-      path.join(projectAbsPath, '.agents', 'skills', 'remotion-markup', 'SKILL.md'),
-      'utf8',
-    );
-    expect(skill).toContain('name: remotion-markup');
-    expect(skill).toContain('version: test');
-    expect(buildAgentSystemPrompt(skill)).toContain(skill);
-    const audioAwarePrompt = buildAgentSystemPrompt(skill, {
-      available: true,
-      provider: 'qvac-chatterbox-turbo (local)',
+    expect(pkg.dependencies).toMatchObject({
+      react: expect.any(String),
+      'react-dom': expect.any(String),
+      remotion: expect.any(String),
+      '@remotion/player': expect.any(String),
     });
-    expect(audioAwarePrompt).toContain('Provider: qvac-chatterbox-turbo (local)');
-    expect(audioAwarePrompt).toContain('Available: yes');
-    expect(AGENT_SYSTEM_PROMPT).toContain('MUST apply the official `remotion-markup` skill');
-    expect(
-      await workspace.readRemotionSkillFile(projectAbsPath, 'remotion-markup/sequencing.md'),
-    ).toContain('Test sequencing reference');
-    await expect(
-      workspace.readRemotionSkillFile(projectAbsPath, '../../package.json'),
-    ).rejects.toThrow();
-    // Zero scenes: still a valid, loadable root.
-    expect(await fs.readFile(path.join(projectAbsPath, 'src', 'Root.tsx'), 'utf8')).toContain(
-      'RemotionRoot',
+    expect(await fs.readFile(path.join(projectAbsPath, 'pnpm-workspace.yaml'), 'utf8')).toContain(
+      'scenes/*',
+    );
+    expect(await fs.readFile(path.join(projectAbsPath, '.gitignore'), 'utf8')).toContain(
+      'node_modules',
     );
     await fs.rm(projectAbsPath, { recursive: true, force: true });
   });
 
-  it('registers scaffolded scenes in the project root and skips missing ones', async () => {
+  it('scaffolds a scene with a loadable root and empty timeline', async () => {
     const { projectAbsPath } = await workspace.scaffoldProject('user-root', 'project-root-2');
     const entity = {
       id: 'scene-a',
@@ -126,30 +103,17 @@ describe('workspace scaffolds one Remotion project', () => {
     } as SceneEntity;
     await workspace.scaffoldScene(projectAbsPath, entity);
 
-    // Scaffolded scenes have a timeline on disk → registered as views.
-    await workspace.writeProjectRoot(projectAbsPath, [
-      {
-        id: entity.id,
-        slug: entity.slug,
-        durationInFrames: entity.durationInFrames,
-        fps: entity.fps,
-        width: entity.width,
-        height: entity.height,
-      },
-      // A scene whose folder was never scaffolded → must be skipped.
-      {
-        id: 'scene-b',
-        slug: 'scene-b',
-        durationInFrames: 60,
-        fps: 30,
-        width: 1920,
-        height: 1080,
-      },
-    ]);
-    const root = await fs.readFile(path.join(projectAbsPath, 'src', 'Root.tsx'), 'utf8');
-    expect(root).toContain("id='scene-a'");
-    expect(root).not.toContain("id='scene-b'");
-    expect(root).not.toContain('scene-b/src');
+    const root = await fs.readFile(
+      path.join(projectAbsPath, 'scenes', entity.slug, 'src', 'Root.tsx'),
+      'utf8',
+    );
+    const timeline = await fs.readFile(
+      path.join(projectAbsPath, 'scenes', entity.slug, 'src', 'timeline.generated.tsx'),
+      'utf8',
+    );
+    expect(root).toContain(`const SCENE_ID = '${entity.id}'`);
+    expect(root).toContain('durationInFrames={90}');
+    expect(timeline).toContain('export const Timeline');
     await fs.rm(projectAbsPath, { recursive: true, force: true });
   });
 });

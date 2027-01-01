@@ -17,12 +17,11 @@ export const getCopilotConnection =
       : { connected: false, login: null, modelId: null };
   };
 
-/** Refreshes the model list of the user's subscription. */
+/** Refreshes the live model list of the user's subscription. */
 export const getCopilotModels =
   (deps: {
     connections: CopilotConnectionStore;
     inspector: CopilotTokenInspector;
-    /** Whether the server runs the simulated Copilot subscription. */
     simulation: { enabled: boolean };
   }) =>
   async (actor: Actor): Promise<{ login: string; models: CopilotModelDTO[] }> => {
