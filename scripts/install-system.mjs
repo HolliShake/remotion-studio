@@ -326,29 +326,12 @@ const runNpm = (args, environment = npmEnvironment) => {
 
 process.stdout.write(`Installing Remotion Studio under ${installDir}...\n`);
 runNpm(['ci', '--include=dev']);
-runNpm(['run', 'build'], {
-  ...npmEnvironment,
-  REMOTIONSTUDIO_STANDALONE_BUILD: '1',
-});
+runNpm(['run', 'build']);
 
 const standaloneDir = path.join(installDir, '.next', 'standalone');
 const standaloneServer = path.join(standaloneDir, 'server.js');
 if (!existsSync(standaloneServer)) {
   fail('The standalone Next.js server was not produced by the production build.');
-}
-const staticDir = path.join(installDir, '.next', 'static');
-if (existsSync(staticDir)) {
-  cpSync(staticDir, path.join(standaloneDir, '.next', 'static'), {
-    recursive: true,
-    force: true,
-  });
-}
-const publicDir = path.join(installDir, 'public');
-if (existsSync(publicDir)) {
-  cpSync(publicDir, path.join(standaloneDir, 'public'), {
-    recursive: true,
-    force: true,
-  });
 }
 for (const envFile of ['.env', '.env.production']) {
   rmSync(path.join(standaloneDir, envFile), { force: true });

@@ -9,7 +9,6 @@ const previewOrigin = process.env.PREVIEW_ORIGIN ?? 'http://localhost:3057';
  * preview URLs by setting PREVIEW_ORIGIN='' at build time.
  */
 const previewProxy = process.env.PREVIEW_PROXY === '1';
-const standaloneBuild = process.env.REMOTIONSTUDIO_STANDALONE_BUILD === '1';
 
 const securityHeaders = [
   { key: 'X-Frame-Options', value: 'DENY' },
@@ -48,7 +47,7 @@ const previewFrameHeaders = [
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
-  ...(previewProxy || standaloneBuild ? { output: 'standalone' as const } : {}),
+  output: 'standalone',
   serverExternalPackages: [
     'better-sqlite3',
     'better-sse',
