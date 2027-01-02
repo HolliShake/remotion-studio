@@ -37,6 +37,26 @@ export const queueRender =
     return ok(job);
   };
 
+export type QueueStillCommand = { sceneId: string; frame: number; itemId?: string | null };
+
+/** Queues a single-frame still render of a scene (render_still over MCP). */
+export const queueStill =
+  (deps: { scenes: SceneRepository; queue: JobQueue }) =>
+  async (actor: Actor, cmd: QueueStillCommand): Promise<CommandResult<{ jobId: string }>> => {
+    const scene = await deps.scenes.findByIdForUser(actor, cmd.sceneId);
+    if (!scene) return err(new NotFoundError('scene'));
+    const job = await deps.queue.enqueue({
+      projectId: scene.projectId,
+      kind: 'still',
+      payload: {
+        sceneId: scene.id,
+        frame: cmd.frame,
+        ...(cmd.itemId ? { itemId: cmd.itemId } : {}),
+      },
+    });
+    return ok(job);
+  };
+
 export type CancelJobCommand = { jobId: string };
 
 export const cancelJob =

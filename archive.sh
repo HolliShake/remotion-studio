@@ -21,7 +21,8 @@ trap 'rm -f -- "$file_list"' EXIT
 (
   cd -- "$project_dir"
   find . -mindepth 1 \
-    \( -type d \( -name .git -o -name node_modules -o -name .venv -o -name venv -o -name env \) -prune \) -o \
+    \( -type d \( -name .git -o -name node_modules -o -name .venv -o -name venv -o -name env -o -name .next \) -prune \) -o \
+    \( -path ./data/workspace -prune \) -o \
     \( \( -type f -o -type l \) \
       \( ! -name '.env' -a \( ! -name '.env.*' -o -name '.env.example' \) \) \
       -print0 \)

@@ -84,6 +84,11 @@ export const runAgentGenerationJob =
     const runtime = await deps.createAgentRuntime(context.userId);
     await ctx.emit({ type: 'status', status: 'running', runtime: runtime.name });
 
+    // Client-supplied code (write_item_code) is verified exactly once: the
+    // runtime never repairs, so re-running it would only re-fail the same
+    // code. The client reads the diagnostics and resubmits a fixed version.
+    const maxAttempts = runtime.repairable === false ? 1 : MAX_REPAIR_ATTEMPTS;
+
     const tools = buildAgentTools({
       workspace: deps.workspace,
       typeChecker: deps.typeChecker,
@@ -109,10 +114,10 @@ export const runAgentGenerationJob =
     let typecheckOk = false;
     let lastError = '';
 
-    while (attempt < MAX_REPAIR_ATTEMPTS && !typecheckOk) {
+    while (attempt < maxAttempts && !typecheckOk) {
       attempt += 1;
       await assertNotCancelled(ctx);
-      await ctx.emit({ type: 'repair-attempt', attempt, max: MAX_REPAIR_ATTEMPTS });
+      await ctx.emit({ type: 'repair-attempt', attempt, max: maxAttempts });
 
       try {
         for await (const event of runtime.run(
@@ -195,14 +200,26 @@ export const runAgentGenerationJob =
     }
 
     if (!typecheckOk) {
-      // On failure, restore the last commit.
-      await deps.workspace.restoreItemSnapshot(
-        context.projectAbsPath,
-        context.scene.slug,
-        context.item.id,
-      );
+      if (runtime.repairable === false) {
+        // Client-supplied code stays on disk for correction: the client
+        // reads the diagnostics from the job events and resubmits a fixed
+        // component. It is never repaired or rolled back in place.
+        await ctx.emit({
+          type: 'supplied-code-kept',
+          message: 'The submitted files were kept for correction; resubmit a fixed component.',
+        });
+      } else {
+        // Model-authored failure: restore the last commit.
+        await deps.workspace.restoreItemSnapshot(
+          context.projectAbsPath,
+          context.scene.slug,
+          context.item.id,
+        );
+      }
       await deps.saveItemState(TrackItem.from(context.item).markFailed().snapshot);
-      throw new Error(`Generation failed after ${MAX_REPAIR_ATTEMPTS} attempts: ${lastError}`);
+      throw new Error(
+        `Generation failed after ${maxAttempts} attempt${maxAttempts > 1 ? 's' : ''}: ${lastError}`,
+      );
     }
 
     await deps.timeline.compile(context.scene.id);

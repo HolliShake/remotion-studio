@@ -6,7 +6,13 @@ import { TrackItem } from '@/modules/timeline/domain/track-item';
 import type { TrackItemRepository } from '@/modules/timeline/application/ports';
 import type { JobQueue } from '@/server/jobs/queue';
 
-export type GenerateItemCommand = { itemId: string };
+export type GenerateItemCommand = {
+  itemId: string;
+  /** `"mcp"` when an MCP client authored the component (`write_item_code`). */
+  author?: string;
+  /** Retrying with the same key must never queue a second job. */
+  idempotencyKey?: string;
+};
 
 /**
  * Queue a job and set the item to `generating`. Audio-track prompt items
@@ -30,7 +36,12 @@ export const queueGenerateItem =
       const job = await deps.queue.enqueue({
         projectId: loaded.projectId,
         kind,
-        payload: { itemId: loaded.item.id, sceneId: loaded.sceneId },
+        payload: {
+          itemId: loaded.item.id,
+          sceneId: loaded.sceneId,
+          ...(cmd.author ? { author: cmd.author } : {}),
+          ...(cmd.idempotencyKey ? { idempotencyKey: cmd.idempotencyKey } : {}),
+        },
       });
       return ok(job);
     } catch (error) {

@@ -1,7 +1,10 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { env } from '@/env';
 
-const PREVIEW_TTL_MS = 60 * 60 * 1000; // one hour session
+/** Preview and render tokens live for one hour. */
+export const PREVIEW_TOKEN_TTL_MS = 60 * 60 * 1000;
+
+const PREVIEW_TTL_MS = PREVIEW_TOKEN_TTL_MS;
 
 const signature = (projectId: string, expiresAt: number): string =>
   createHmac('sha256', env.BETTER_AUTH_SECRET)

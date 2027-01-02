@@ -163,6 +163,29 @@ export const startPreviewServer = (
           return;
         }
 
+        // /p/<projectId>/renders/<file>  (signed URL from download_render)
+        const renderMatch = url.pathname.match(
+          /^\/p\/([0-9a-fA-F-]{36})\/renders\/([A-Za-z0-9][A-Za-z0-9._-]*)$/,
+        );
+        if (renderMatch) {
+          const projectId = renderMatch[1] ?? '';
+          const file = renderMatch[2] ?? '';
+          if (projectId.length === 0 || file.length === 0 || file.startsWith('.')) {
+            return notFound(res);
+          }
+          const project = await lookup.resolveProject(projectId);
+          if (!project) return notFound(res);
+          if (!verifyPreviewToken(projectId, url.searchParams.get('t'))) return forbidden(res);
+          const abs = path.join(project.projectAbsPath, 'renders', file);
+          if (!path.resolve(abs).startsWith(path.resolve(project.projectAbsPath, 'renders'))) {
+            return forbidden(res);
+          }
+          const content = await fs.readFile(abs).catch(() => undefined);
+          if (!content) return notFound(res);
+          send(res, 200, content, CONTENT_TYPES[path.extname(abs)] ?? 'application/octet-stream');
+          return;
+        }
+
         notFound(res);
       } catch (error) {
         logger.error({ error }, 'preview server error');

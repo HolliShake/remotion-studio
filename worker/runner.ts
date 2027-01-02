@@ -1,3 +1,4 @@
+import fs from 'node:fs/promises';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { DequeuedJob } from 'liteque';
@@ -5,6 +6,7 @@ import { job, project, scene, type Job } from '@/server/db/schema';
 import type { Db } from '@/server/db/db';
 import type { LitequePayload } from '@/server/jobs/queue';
 import { isJobCancelledError } from '@/server/jobs/cancelled';
+import { isMcpAuthoredJob } from '@/server/jobs/authored';
 import { logger } from '@/server/logger';
 import type { StudioContainer } from '@/server/container';
 import { createSceneContextLoader } from '@/modules/agent/infrastructure/scene-context-loader';
@@ -14,6 +16,7 @@ import {
   createVideoRenderer,
 } from '@/modules/agent/infrastructure/remotion-renderers';
 import { createAgentRuntimeFactory } from '@/modules/agent/infrastructure/runtime-factory';
+import { createSuppliedCodeRuntime } from '@/modules/agent/infrastructure/supplied-code-runtime';
 import { runAgentGenerationJob } from '@/modules/agent/application/orchestrator';
 import { runAudioGenerationJob } from '@/modules/agent/application/audio-job';
 import { createPreviewBuilder } from '@/modules/render/infrastructure/preview-builder';
@@ -120,6 +123,49 @@ export const createRunJob = (container: StudioContainer) => {
         return;
       }
 
+      case 'still': {
+        // One frame of a scene as a PNG, registered as a generated image
+        // asset so the client can read it back with get_still(stillId).
+        const sceneId = z.string().parse(payload.sceneId);
+        const frame = z.number().int().min(0).parse(payload.frame);
+        const sceneRow = await loadSceneWithProject(db, sceneId);
+        if (!sceneRow) throw new Error('The scene no longer exists.');
+        await emit({
+          type: 'render-start',
+          message: `Rendering a still of "${sceneRow.scene.title}" at frame ${frame}.`,
+        });
+        const output = await createStillRenderer().renderStill({
+          projectAbsPath: sceneRow.projectAbsPath,
+          sceneSlug: sceneRow.scene.slug,
+          sceneId: sceneRow.scene.id,
+          frame,
+        });
+        const bytes = new Uint8Array(await fs.readFile(output));
+        const stillId = crypto.randomUUID();
+        const store = createAssetStore();
+        const relativePath = await store.save(sceneRow.projectAbsPath, stillId, bytes, 'png');
+        // The temp file under .stills is served from assets/ instead.
+        await fs.rm(output, { force: true });
+        await createAssetRepository(db).create({
+          id: stillId,
+          projectId: sceneRow.scene.projectId,
+          kind: 'image',
+          origin: 'generated',
+          relativePath,
+          mimeType: 'image/png',
+          durationMs: null,
+          waveform: null,
+        });
+        await emit({
+          type: 'render-done',
+          output: relativePath,
+          fileName: pathBaseName(relativePath),
+          stillId,
+          frame,
+        });
+        return;
+      }
+
       case 'agent': {
         const itemId = z.string().parse(payload.itemId);
         // Login-method policy: Copilot only for GitHub-login users (their
@@ -144,6 +190,9 @@ export const createRunJob = (container: StudioContainer) => {
             ? { provider: row.provider, apiKey: row.decryptKey(), model: row.model ?? '' }
             : null;
         };
+        // MCP-authored code (write_item_code) verifies on the supplied-code
+        // runtime: no model loop, one verification pass, never a repair.
+        const modelRuntimeFactory = createAgentRuntimeFactory({ resolveCopilot, resolveProvider });
         await runAgentGenerationJob({
           contextLoader: createSceneContextLoader(db),
           workspace: container.workspace,
@@ -151,7 +200,9 @@ export const createRunJob = (container: StudioContainer) => {
           stillRenderer: createStillRenderer(),
           timeline: container.timeline,
           saveItemState: (item) => saveItemStateUnscoped(db, item),
-          createAgentRuntime: createAgentRuntimeFactory({ resolveCopilot, resolveProvider }),
+          createAgentRuntime: isMcpAuthoredJob(row)
+            ? () => createSuppliedCodeRuntime()
+            : modelRuntimeFactory,
         })({
           jobId: row.id,
           itemId,

@@ -1,10 +1,14 @@
 import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { isDomainError } from '@/shared/errors';
+import { InvalidOperationError } from '@/shared/errors';
 import type { Actor } from '@/shared/types';
 import type { StudioContainer } from '@/server/container';
 import { MAX_SPEECH_CHARS } from '@/modules/assets/application/speech';
+import { createSceneContextLoader } from '@/modules/agent/infrastructure/scene-context-loader';
+import { env } from '@/env';
+import { registerStudioTools } from './studio-mcp-tools';
+import { toolError } from './tool-kit';
 
 /**
  * The studio's built-in MCP server: every app capability as MCP tools, so
@@ -14,11 +18,6 @@ import { MAX_SPEECH_CHARS } from '@/modules/assets/application/speech';
 
 const text = (value: unknown) => ({
   content: [{ type: 'text' as const, text: JSON.stringify(value, null, 2) }],
-});
-
-const toolError = (message: string): CallToolResult => ({
-  isError: true as const,
-  content: [{ type: 'text' as const, text: message }],
 });
 
 /**
@@ -75,12 +74,7 @@ const tool = (
       try {
         return asToolResult(await handler(args));
       } catch (error) {
-        const message = isDomainError(error)
-          ? error.message
-          : error instanceof Error
-            ? error.message
-            : 'The tool failed.';
-        return toolError(message);
+        return toolError(error);
       }
     },
   );
@@ -91,7 +85,7 @@ export const createStudioMcpServer = (container: StudioContainer, actor: Actor):
     { name: 'ai-remotion-studio', version: '1.0.0' },
     {
       instructions:
-        'Drive the AI Remotion Studio: projects, scenes, timeline items, generation jobs, project memory and autopilot. Scene generation runs as background jobs — queue them, then poll get_job. For narration, use tts_speak_in_scene to turn text into speech attached to a scene (tts_status shows the speech provider), or tts_speak for a standalone audio asset and tts_attach to place any audio asset on a scene timeline.',
+        'Drive the AI Remotion Studio: projects, scenes, timeline items, generation jobs, project memory and autopilot. Scene generation runs as background jobs — queue them, then wait_for_job. For narration, use tts_speak_in_scene to turn text into speech attached to a scene (tts_status shows the speech provider), or tts_speak for a standalone audio asset and tts_attach to place any audio asset on a scene timeline. To author clip code yourself (no model key needed), create the clip, then write_item_code and wait_for_job: the studio typechecks, renders a still and compiles it exactly like a model-written clip; on failure read get_job_log, fix the code and resubmit. Inspect frames with render_still + get_still, then render_project, get_render and download_render for the finished MP4.',
     },
   );
 
@@ -273,13 +267,46 @@ export const createStudioMcpServer = (container: StudioContainer, actor: Actor):
 
   // ── Generation ──────────────────────────────────────────────────────────
 
+  /**
+   * True when a writing model would run the generation job: the user's stored
+   * Copilot connection or provider key, or one configured in the environment.
+   * Without one, the worker falls back to the local template runtime, whose
+   * deterministic template would overwrite the clip's authored code — so MCP
+   * clients are kept off generate_item for video clips and use write_item_code.
+   */
+  const modelProviderConfigured = async (userId: string): Promise<boolean> => {
+    const githubAccount = await container.aiSettings.githubAccounts.findByUser(userId);
+    if (githubAccount && (await container.copilot.connections.findByUser(userId))) return true;
+    if (await container.aiSettings.providerConfigs.findByUser(userId)) return true;
+    if (env.AGENT_RUNTIME && env.AGENT_RUNTIME !== 'local') return true;
+    return Boolean(env.COPILOT_GITHUB_TOKEN || env.ANTHROPIC_API_KEY);
+  };
+
   tool(
     server,
     'generate_item',
-    'Queues the writing-agent job for a prompt item on a video track, or the speech job for a prompt item on an audio track (the prompt is spoken).',
+    'Queues the writing-agent job for a prompt item on a video track, or the speech job for a prompt item on an audio track (the prompt is spoken). Without a model provider configured, video items are refused: use write_item_code to author the clip yourself.',
     { itemId: z.string() },
     async (args) => {
-      const result = await c.queueGenerateItem(actor, { itemId: z.string().parse(args.itemId) });
+      const itemId = z.string().parse(args.itemId);
+      const context = await createSceneContextLoader(container.db).loadByItem(itemId);
+      if (context) {
+        // Ownership: a foreign item must look identical to a missing one.
+        const owned = await container.queries
+          .getProject(actor, context.projectId)
+          .then(() => true)
+          .catch(() => false);
+        if (
+          owned &&
+          context.trackType === 'video' &&
+          !(await modelProviderConfigured(context.userId))
+        ) {
+          throw new InvalidOperationError(
+            'No model provider is configured, so generate_item would fall back to the local template runtime, which overwrites the clip code with a template. Author the clip with write_item_code instead.',
+          );
+        }
+      }
+      const result = await c.queueGenerateItem(actor, { itemId });
       if (result.isErr()) throw result.error;
       return { jobId: result.value.jobId };
     },
@@ -367,6 +394,8 @@ export const createStudioMcpServer = (container: StudioContainer, actor: Actor):
       const speech = result.value;
       const response: Record<string, unknown> = {
         ...speech,
+        // Timing for the client: seconds now, frames once placed on a scene.
+        durationSeconds: speech.durationMs == null ? null : speech.durationMs / 1000,
         contentUrl: `/api/assets/${speech.assetId}/content`,
       };
       if (args.returnAudio) {
@@ -436,7 +465,8 @@ export const createStudioMcpServer = (container: StudioContainer, actor: Actor):
         AbortSignal.timeout(10 * 60_000),
       );
       if (result.isErr()) throw result.error;
-      return { ...result.value, attached: true };
+      const seconds = result.value.durationMs == null ? null : result.value.durationMs / 1000;
+      return { ...result.value, durationSeconds: seconds, attached: true };
     },
   );
 
@@ -456,6 +486,9 @@ export const createStudioMcpServer = (container: StudioContainer, actor: Actor):
       };
     },
   );
+
+  // Editing, asset, render, job-control and authored-code tools.
+  registerStudioTools(server, container, actor);
 
   return server;
 };

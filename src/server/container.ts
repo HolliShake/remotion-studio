@@ -58,7 +58,12 @@ import { createAudioGenerator } from '@/modules/assets/infrastructure/qvac-tts-c
 import type { AudioGenerator } from '@/modules/assets/application/ports';
 import { queueGenerateItem } from '@/modules/agent/application/commands';
 import { createJobLookup } from '@/modules/render/infrastructure/job-lookup';
-import { queuePreview, queueRender, cancelJob } from '@/modules/render/application/commands';
+import {
+  queuePreview,
+  queueRender,
+  queueStill,
+  cancelJob,
+} from '@/modules/render/application/commands';
 import { getJob, listJobs } from '@/modules/render/application/queries';
 import { createCopilotConnectionStore } from '@/modules/copilot/infrastructure/copilot-connection-store';
 import { createGithubAccountStore } from '@/modules/ai-settings/infrastructure/github-account-repository';
@@ -116,6 +121,7 @@ export interface StudioContainer {
     speechStatus: () => ReturnType<typeof speechStatus>;
     queuePreview: ReturnType<typeof queuePreview>;
     queueRender: ReturnType<typeof queueRender>;
+    queueStill: ReturnType<typeof queueStill>;
     cancelJob: ReturnType<typeof cancelJob>;
     selectCopilotModel: ReturnType<typeof selectCopilotModel>;
     saveProviderConfig: ReturnType<typeof saveProviderConfig>;
@@ -246,6 +252,7 @@ export const createContainer = (db: Db, overrides: ContainerOverrides = {}): Stu
       speechStatus: () => speechStatus(audioGenerator),
       queuePreview: queuePreview({ scenes, queue }),
       queueRender: queueRender({ scenes, queue }),
+      queueStill: queueStill({ scenes, queue }),
       cancelJob: cancelJob({ queue, jobs }),
       selectCopilotModel: selectCopilotModel({
         connections: copilotConnections,
