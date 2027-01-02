@@ -610,7 +610,7 @@ describe('MCP production round-trip', () => {
       payload: Record<string, unknown>;
     };
     expect(job.kind).toBe('render');
-    expect(job.payload).toMatchObject({ scope: 'project', projectId });
+    expect(job.payload).toMatchObject({ scope: 'project', projectId, preset: 'desktop' });
 
     const render = (await json(client, 'get_render', { jobId })) as { status: string };
     expect(render.status).toBe('queued');

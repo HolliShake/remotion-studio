@@ -134,7 +134,7 @@ export const createVideoRenderer = (): VideoRenderer => ({
     });
   },
 
-  async renderProject({ projectAbsPath, scenes, onProgress }) {
+  async renderProject({ projectAbsPath, scenes, outputSize, onProgress }) {
     return queueRender(async () => {
       if (scenes.length === 0) throw new Error('The project has no scenes to export.');
       const fpsSet = new Set(scenes.map((scene) => scene.fps));
@@ -184,7 +184,7 @@ export const createVideoRenderer = (): VideoRenderer => ({
           ');',
           '',
           'const RemotionRoot: React.FC = () => (',
-          `  <Composition id="project-export" component={ExportTimeline} durationInFrames={${totalDuration}} fps={${first.fps}} width={${first.width}} height={${first.height}} />`,
+          `  <Composition id="project-export" component={ExportTimeline} durationInFrames={${totalDuration}} fps={${first.fps}} width={${outputSize.width}} height={${outputSize.height}} />`,
           ');',
           'registerRoot(RemotionRoot);',
           '',
@@ -208,7 +208,10 @@ export const createVideoRenderer = (): VideoRenderer => ({
       });
       const rendersDir = path.join(projectAbsPath, 'renders');
       await fs.mkdir(rendersDir, { recursive: true });
-      const output = path.join(rendersDir, `export-${Date.now()}.mp4`);
+      const output = path.join(
+        rendersDir,
+        `export-${outputSize.width}x${outputSize.height}-${Date.now()}.mp4`,
+      );
       await renderer.renderMedia({
         composition,
         serveUrl,

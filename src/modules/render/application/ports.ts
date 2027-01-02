@@ -32,6 +32,7 @@ export interface VideoRenderer {
   renderProject(input: {
     projectAbsPath: string;
     scenes: PreviewSceneInput[];
+    outputSize: { width: number; height: number };
     onProgress: RenderProgress;
   }): Promise<string>;
 }

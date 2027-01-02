@@ -20,6 +20,10 @@ import { createSuppliedCodeRuntime } from '@/modules/agent/infrastructure/suppli
 import { runAgentGenerationJob } from '@/modules/agent/application/orchestrator';
 import { runAudioGenerationJob } from '@/modules/agent/application/audio-job';
 import { createPreviewBuilder } from '@/modules/render/infrastructure/preview-builder';
+import {
+  PROJECT_EXPORT_PRESETS,
+  PROJECT_EXPORT_PRESET_IDS,
+} from '@/modules/render/domain/project-export-presets';
 import { saveItemStateUnscoped } from '@/modules/timeline/infrastructure/track-item-repository';
 import { createCopilotConnectionStore } from '@/modules/copilot/infrastructure/copilot-connection-store';
 import { runProjectAutopilot } from '@/modules/autopilot/application/autopilot';
@@ -113,10 +117,13 @@ export const createRunJob = (container: StudioContainer) => {
         const scenes = (
           await db.select().from(scene).where(eq(scene.projectId, projectId)).all()
         ).sort((a, b) => a.position - b.position);
+        const presetId = z.enum(PROJECT_EXPORT_PRESET_IDS).parse(payload.preset ?? 'desktop');
+        const preset = PROJECT_EXPORT_PRESETS[presetId];
         await emit({ type: 'render-start', message: `Exporting ${scenes.length} scenes.` });
         const output = await renderer.renderProject({
           projectAbsPath: projectRow.projectAbsPath,
           scenes: scenes.map((sceneRow) => toSceneInput(sceneRow, projectRow.projectAbsPath)),
+          outputSize: { width: preset.width, height: preset.height },
           onProgress: emitProgress,
         });
         await emit({ type: 'render-done', output, fileName: pathBaseName(output) });

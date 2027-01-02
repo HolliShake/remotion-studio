@@ -9,6 +9,11 @@ import { api } from '@/shared/api-client';
 import { Button } from '@/shared/ui/button';
 import { cn } from '@/shared/utils';
 import { useTimelineStore } from '@/modules/timeline/ui/timeline-store';
+import {
+  PROJECT_EXPORT_PRESETS,
+  PROJECT_EXPORT_PRESET_IDS,
+  type ProjectExportPresetId,
+} from '@/modules/render/domain/project-export-presets';
 import { CodeViewer } from './code-viewer';
 
 type Tab = 'preview' | 'code';
@@ -52,6 +57,7 @@ export function PreviewPanel({
 }) {
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<Tab>('preview');
+  const [exportPreset, setExportPreset] = useState<ProjectExportPresetId>('desktop');
   const [iframeKey, setIframeKey] = useState(0);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const setPlayhead = useTimelineStore((s) => s.setPlayhead);
@@ -158,8 +164,10 @@ export function PreviewPanel({
   });
 
   const exportProject = useMutation({
-    mutationFn: async () => {
-      const { jobId } = await api.post<{ jobId: string }>(`/api/projects/${projectId}/render`);
+    mutationFn: async (preset: ProjectExportPresetId) => {
+      const { jobId } = await api.post<{ jobId: string }>(`/api/projects/${projectId}/render`, {
+        preset,
+      });
       for (let i = 0; i < 1200; i++) {
         await new Promise((resolve) => setTimeout(resolve, 1000));
         const { job } = await api.get<{ job: { status: string } }>(`/api/jobs/${jobId}`);
@@ -223,12 +231,27 @@ export function PreviewPanel({
             {renderScene.isPending ? <Loader2 className='animate-spin' /> : <Download />}
             Render
           </Button>
+          <select
+            className='h-8 max-w-[190px] rounded-md border border-border bg-background px-2 text-xs text-foreground'
+            aria-label='Project export preset'
+            value={exportPreset}
+            disabled={exportProject.isPending}
+            onChange={(event) =>
+              setExportPreset(event.currentTarget.value === 'reels' ? 'reels' : 'desktop')
+            }
+          >
+            {PROJECT_EXPORT_PRESET_IDS.map((id) => (
+              <option key={id} value={id}>
+                {PROJECT_EXPORT_PRESETS[id].label}
+              </option>
+            ))}
+          </select>
           <Button
             variant='outline'
             size='sm'
             disabled={exportProject.isPending}
-            onClick={() => exportProject.mutate()}
-            title='Export the whole project as one video'
+            onClick={() => exportProject.mutate(exportPreset)}
+            title={`Export the whole project at ${PROJECT_EXPORT_PRESETS[exportPreset].width}×${PROJECT_EXPORT_PRESETS[exportPreset].height}`}
           >
             {exportProject.isPending ? <Loader2 className='animate-spin' /> : <Clapperboard />}
             Export project

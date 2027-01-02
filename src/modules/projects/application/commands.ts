@@ -10,6 +10,7 @@ import {
 } from '../domain/project';
 import type { FileWorkspace, ProjectPatch, ProjectRepository } from './ports';
 import type { JobQueue } from '@/server/jobs/queue';
+import type { ProjectExportPresetId } from '@/modules/render/domain/project-export-presets';
 
 export type CreateProjectCommand = {
   name: string;
@@ -85,13 +86,16 @@ export const deleteProject =
 /** Queues a full-project export (all scenes in `position` order). */
 export const exportProject =
   (deps: { projects: ProjectRepository; queue: JobQueue }) =>
-  async (actor: Actor, cmd: { projectId: string }): Promise<CommandResult<{ jobId: string }>> => {
+  async (
+    actor: Actor,
+    cmd: { projectId: string; preset?: ProjectExportPresetId },
+  ): Promise<CommandResult<{ jobId: string }>> => {
     const project = await deps.projects.findByIdForUser(actor, cmd.projectId);
     if (!project) return err(new NotFoundError('project'));
     const job = await deps.queue.enqueue({
       projectId: project.id,
       kind: 'render',
-      payload: { scope: 'project', projectId: project.id },
+      payload: { scope: 'project', projectId: project.id, preset: cmd.preset ?? 'desktop' },
     });
     return ok({ jobId: job.jobId });
   };
