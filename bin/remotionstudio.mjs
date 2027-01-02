@@ -56,7 +56,7 @@ if (major < 20 || (major === 20 && minor < 19)) {
 const port = process.env.PORT ?? '3210';
 const previewPort = process.env.PREVIEW_PORT ?? '3211';
 const host = process.env.REMOTIONSTUDIO_HOST ?? '127.0.0.1';
-const nextBin = path.join(appRoot, 'node_modules', 'next', 'dist', 'bin', 'next');
+const standaloneServer = path.join(appRoot, '.next', 'standalone', 'server.js');
 const tsxBin = path.join(appRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs');
 
 if (!existsSync(path.join(appRoot, '.next', 'BUILD_ID'))) {
@@ -65,7 +65,11 @@ if (!existsSync(path.join(appRoot, '.next', 'BUILD_ID'))) {
   );
   process.exit(1);
 }
-if (!existsSync(nextBin) || !existsSync(tsxBin)) {
+if (!existsSync(standaloneServer)) {
+  process.stderr.write('The standalone Next.js server is missing. Re-run the system installer.\n');
+  process.exit(1);
+}
+if (!existsSync(tsxBin)) {
   process.stderr.write('Application dependencies are missing. Re-run the system installer.\n');
   process.exit(1);
 }
@@ -92,9 +96,9 @@ const children = [
     env: process.env,
     stdio: 'inherit',
   }),
-  spawn(process.execPath, [nextBin, 'start', '--hostname', host, '--port', port], {
+  spawn(process.execPath, [standaloneServer], {
     cwd: appRoot,
-    env: process.env,
+    env: { ...process.env, HOSTNAME: host },
     stdio: 'inherit',
   }),
 ];

@@ -422,7 +422,7 @@ export const registerStudioTools = (
       if (stat.size > MAX_INLINE_RENDER_BYTES) {
         return { ...meta, note: 'The file is too large to inline; download it from the url.' };
       }
-      const bytes = await fs.readFile(abs);
+      const bytes = await fs.readFile(/*turbopackIgnore: true*/ abs);
       return {
         content: [
           {

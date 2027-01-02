@@ -309,10 +309,10 @@ const npmEnvironment = {
   INSTALL_DIR: installDir,
 };
 const npmExecutable = isWindows ? 'npm.cmd' : 'npm';
-const runNpm = (args) => {
+const runNpm = (args, environment = npmEnvironment) => {
   const result = spawnSync(npmExecutable, args, {
     cwd: installDir,
-    env: npmEnvironment,
+    env: environment,
     stdio: 'inherit',
     shell: isWindows,
     ...(runningAsRoot ? { uid: account.uid, gid: account.gid } : {}),
@@ -326,7 +326,33 @@ const runNpm = (args) => {
 
 process.stdout.write(`Installing Remotion Studio under ${installDir}...\n`);
 runNpm(['ci', '--include=dev']);
-runNpm(['run', 'build']);
+runNpm(['run', 'build'], {
+  ...npmEnvironment,
+  REMOTIONSTUDIO_STANDALONE_BUILD: '1',
+});
+
+const standaloneDir = path.join(installDir, '.next', 'standalone');
+const standaloneServer = path.join(standaloneDir, 'server.js');
+if (!existsSync(standaloneServer)) {
+  fail('The standalone Next.js server was not produced by the production build.');
+}
+const staticDir = path.join(installDir, '.next', 'static');
+if (existsSync(staticDir)) {
+  cpSync(staticDir, path.join(standaloneDir, '.next', 'static'), {
+    recursive: true,
+    force: true,
+  });
+}
+const publicDir = path.join(installDir, 'public');
+if (existsSync(publicDir)) {
+  cpSync(publicDir, path.join(standaloneDir, 'public'), {
+    recursive: true,
+    force: true,
+  });
+}
+for (const envFile of ['.env', '.env.production']) {
+  rmSync(path.join(standaloneDir, envFile), { force: true });
+}
 
 const launcher = path.join(installDir, 'bin', 'remotionstudio.mjs');
 if (!existsSync(launcher)) fail('The launcher file is missing from the installed source.');
