@@ -7,6 +7,7 @@ import {
   lchownSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readlinkSync,
   readdirSync,
@@ -168,24 +169,27 @@ if (!existsSync(path.join(sourceDir, 'package-lock.json'))) {
   fail('Run this installer from the app source tree with package-lock.json present.');
 }
 
-const excludedTopLevels = new Set([
-  '.git',
-  '.next',
-  'node_modules',
-  'data',
-  'coverage',
-  '.tmp',
-  'test-results',
-  'playwright-report',
+const buildInputDirectories = new Set(['src', 'worker', 'drizzle', 'public', 'scripts', 'bin']);
+const buildInputFiles = new Set([
+  'package.json',
+  'package-lock.json',
+  'next.config.ts',
+  'next-env.d.ts',
+  'tsconfig.json',
+  'postcss.config.mjs',
+  'eslint.config.mjs',
+  'bin/remotionstudio.mjs',
+  'scripts/build-worker.mjs',
+  'scripts/install-system.mjs',
+  'scripts/prepare-standalone.mjs',
+  'scripts/qvac-tts-worker.mjs',
 ]);
-const shouldCopy = (entry) => {
+const shouldCopyBuildInput = (entry) => {
   const relative = path.relative(sourceDir, entry);
   if (!relative) return true;
-  const top = relative.split(path.sep)[0];
-  if (excludedTopLevels.has(top)) return false;
-  if (top === '.env' || top.startsWith('.env.')) return false;
-  if (top.endsWith('.tsbuildinfo')) return false;
-  return true;
+  if (buildInputFiles.has(relative)) return true;
+  if (buildInputDirectories.has(relative)) return true;
+  return buildInputDirectories.has(relative.split(path.sep)[0]);
 };
 
 const updateEnvValue = (contents, key, value, shouldReplace = () => false) => {
@@ -209,8 +213,6 @@ const setLocalUrlPort = (contents, key, port, defaults) =>
   );
 
 mkdirSync(installDir, { recursive: true });
-mkdirSync(binDir, { recursive: true });
-cpSync(sourceDir, installDir, { recursive: true, force: true, filter: shouldCopy });
 
 const configFile = path.join(installDir, '.env.production');
 if (!existsSync(configFile)) {
@@ -298,7 +300,6 @@ const chownTree = (target) => {
   }
   chownSync(target, account.uid, account.gid);
 };
-if (runningAsRoot) chownTree(installDir);
 
 const npmEnvironment = {
   ...process.env,
@@ -308,10 +309,22 @@ const npmEnvironment = {
   LOGNAME: account.username,
   INSTALL_DIR: installDir,
 };
+let buildDir = mkdtempSync(path.join(os.tmpdir(), 'remotionstudio-build-'));
+process.on('exit', () => {
+  if (buildDir) rmSync(buildDir, { recursive: true, force: true });
+});
+cpSync(sourceDir, buildDir, {
+  recursive: true,
+  force: true,
+  filter: shouldCopyBuildInput,
+});
+writeFileSync(path.join(buildDir, '.env.production'), config, { mode: 0o600 });
+if (runningAsRoot) chownTree(buildDir);
+
 const npmExecutable = isWindows ? 'npm.cmd' : 'npm';
-const runNpm = (args, environment = npmEnvironment) => {
+const runNpm = (args, environment = npmEnvironment, cwd = installDir) => {
   const result = spawnSync(npmExecutable, args, {
-    cwd: installDir,
+    cwd,
     env: environment,
     stdio: 'inherit',
     shell: isWindows,
@@ -325,10 +338,11 @@ const runNpm = (args, environment = npmEnvironment) => {
 };
 
 process.stdout.write(`Installing Remotion Studio under ${installDir}...\n`);
-runNpm(['ci', '--include=dev']);
-runNpm(['run', 'build']);
+runNpm(['ci', '--include=dev'], npmEnvironment, buildDir);
+runNpm(['run', 'build'], npmEnvironment, buildDir);
+runNpm(['exec', '--', 'node', 'scripts/build-worker.mjs'], npmEnvironment, buildDir);
 
-const standaloneDir = path.join(installDir, '.next', 'standalone');
+const standaloneDir = path.join(buildDir, '.next', 'standalone');
 const standaloneServer = path.join(standaloneDir, 'server.js');
 if (!existsSync(standaloneServer)) {
   fail('The standalone Next.js server was not produced by the production build.');
@@ -336,6 +350,51 @@ if (!existsSync(standaloneServer)) {
 for (const envFile of ['.env', '.env.production']) {
   rmSync(path.join(standaloneDir, envFile), { force: true });
 }
+rmSync(path.join(standaloneDir, 'data'), { recursive: true, force: true });
+runNpm(
+  ['prune', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'],
+  npmEnvironment,
+  buildDir,
+);
+
+const sourcePackage = JSON.parse(readFileSync(path.join(buildDir, 'package.json'), 'utf8'));
+const runtimePackage = {
+  name: sourcePackage.name,
+  version: sourcePackage.version,
+  private: true,
+};
+const preservedInstallEntries = new Set(['data', '.env.production']);
+for (const entry of readdirSync(installDir)) {
+  if (!preservedInstallEntries.has(entry)) {
+    rmSync(path.join(installDir, entry), { recursive: true, force: true });
+  }
+}
+
+const copyRuntimeEntry = (relativePath) => {
+  const source = path.join(buildDir, relativePath);
+  const destination = path.join(installDir, relativePath);
+  mkdirSync(path.dirname(destination), { recursive: true });
+  cpSync(source, destination, { recursive: true, force: true });
+};
+copyRuntimeEntry('.next/BUILD_ID');
+copyRuntimeEntry('.next/standalone');
+copyRuntimeEntry('node_modules');
+copyRuntimeEntry('drizzle');
+copyRuntimeEntry('worker/worker.mjs');
+copyRuntimeEntry('worker/preview-runtime/mount.tsx');
+copyRuntimeEntry('scripts/qvac-tts-worker.mjs');
+copyRuntimeEntry('bin/remotionstudio.mjs');
+writeFileSync(
+  path.join(installDir, 'package.json'),
+  `${JSON.stringify(runtimePackage, null, 2)}\n`,
+);
+writeFileSync(
+  path.join(installDir, '.next', 'standalone', 'package.json'),
+  `${JSON.stringify(runtimePackage, null, 2)}\n`,
+);
+rmSync(buildDir, { recursive: true, force: true });
+buildDir = undefined;
+if (runningAsRoot) chownTree(installDir);
 
 const launcher = path.join(installDir, 'bin', 'remotionstudio.mjs');
 if (!existsSync(launcher)) fail('The launcher file is missing from the installed source.');

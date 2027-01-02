@@ -860,7 +860,7 @@ pnpm build</code></pre>
               Installs dependencies, preserves the Remotion browser cache across dependency
               reinstalls, and ensures the matching headless Chrome browser is available.
             </li>
-            <li>Builds the app for production.</li>
+            <li>Builds the app in Next.js standalone mode, including its required static assets.</li>
           </ul>
           <p>Start the installed web app and worker together:</p>
           <pre><code>remotionstudio start</code></pre>
@@ -983,33 +983,37 @@ pnpm build</code></pre>
           </p>
           <h3>Optional audio generation</h3>
           <p>
-            Prompt-based audio items support an OpenAI-compatible TTS service or local Chatterbox
-            Turbo GGUFs through
-            <a href="https://www.npmjs.com/package/@qvac/tts-ggml">@qvac/tts-ggml</a>. The native
-            addon runs in a persistent Bare helper process so it does not load into the Node.js
-            worker. Download the model weights explicitly; ordinary app installation does not fetch
-            them:
+            Speech generation supports an OpenAI-compatible provider and local QVAC models through
+            <code>@qvac/sdk</code>. <code>AUDIO_TTS_PROVIDER=auto</code> (the default) chooses the
+            hosted provider when its base URL, API key, and model are all set; otherwise it uses
+            local QVAC. Set the provider to <code>openai</code> or <code>qvac</code> to force one.
           </p>
-          <pre><code>npm run tts:models:download</code></pre>
           <p>
-            The downloader reports per-file bytes received, percentage, transfer rate and cached
-            registry blocks while it runs.
+            QVAC uses Supertonic by default. Its model is fetched on first use and cached under
+            <code>~/.qvac/models</code>; no separate download step is required. Optional local
+            settings include:
           </p>
-          <p>Configure the studio environment and restart the worker:</p>
-          <pre><code>AUDIO_TTS_PROVIDER=qvac-ggml
-QVAC_TTS_MODEL_DIR=./data/tts-models/chatterbox
+          <pre><code>QVAC_TTS_ENGINE=supertonic
+# Optional custom model source or .gguf path:
+# QVAC_TTS_MODEL=/path/to/model.gguf
 QVAC_TTS_LANGUAGE=en
-QVAC_TTS_USE_GPU=false
-# Optional voice cloning: mono WAV reference recording, at least 5 seconds.
-# QVAC_TTS_REFERENCE_AUDIO=./data/tts-models/reference.wav</code></pre>
+QVAC_TTS_VOICE=F1
+QVAC_TTS_SPEED=1</code></pre>
           <p>
-            The worker loads the local model once and reuses it. Audio generation becomes available
-            only when both <code>chatterbox-t3-turbo.gguf</code> and
-            <code>chatterbox-s3gen.gguf</code> are non-empty files in the configured model
-            directory. Review the model terms before use. For OpenAI-compatible TTS, set
-            <code>AUDIO_TTS_PROVIDER=openai-compatible</code>, <code>AUDIO_TTS_BASE_URL</code>,
-            <code>AUDIO_TTS_API_KEY</code>, and <code>AUDIO_TTS_MODEL</code>; the voice defaults to
-            <code>alloy</code> and can be changed with <code>AUDIO_TTS_VOICE</code>.
+            For an OpenAI-compatible service, set
+            <code>AUDIO_TTS_BASE_URL</code>, <code>AUDIO_TTS_API_KEY</code>, and
+            <code>AUDIO_TTS_MODEL</code>. <code>AUDIO_TTS_VOICE</code> can select a provider voice.
+            Built-in voice presets are <code>en-female</code> and <code>en-male</code>; Filipino
+            presets are listed but unavailable on local QVAC because its engines do not currently
+            speak Tagalog. Custom presets can be supplied as JSON in
+            <code>TTS_VOICE_PRESETS</code>.
+          </p>
+          <p>
+            <code>npm run tts:models:download</code> downloads the Chatterbox Turbo GGUF files into
+            <code>data/tts-models/chatterbox</code>. This is a download-only helper: the current
+            in-app QVAC worker does not yet pass the Chatterbox S3Gen companion model setting, so
+            downloading these files alone does not enable Chatterbox generation. The default
+            Supertonic path is supported.
           </p>
         </section>
 
@@ -1035,7 +1039,7 @@ QVAC_TTS_USE_GPU=false
             </li>
             <li>
               <strong>Iterate and export.</strong> Adjust the brief or timeline, then render the
-              scene or assemble and render a Final Cut for the whole project.
+              scene or export the whole project.
             </li>
           </ol>
           <div class="callout">
@@ -1092,8 +1096,15 @@ QVAC_TTS_USE_GPU=false
           <p>
             The studio keeps generated scene timelines synchronized with the database. It rejects
             cyclic scene references, cross-project scene references, and incompatible frame rates.
-            The automatically assembled Final Cut is made from scene-reference clips; do not plan or
-            hand-create it as an ordinary scene.
+            A scene can explicitly reference another scene, but autopilot does not automatically
+            assemble a separate “Final Cut” scene. Whole-project export composes all project scenes
+            in their position order.
+          </p>
+          <p>
+            Prompt items can use catalogued Remotion effects such as motion, typography, and film
+            treatments. Video tracks also offer Remotion transitions between consecutive clips;
+            non-adjacent clips remain separate sequences. Dragging and resizing timeline items
+            updates frame-based data without regenerating their code.
           </p>
           <h3>Clip lifecycle</h3>
           <p>
@@ -1143,7 +1154,8 @@ QVAC_TTS_USE_GPU=false
             <code>memory.md</code>, produces a structured plan for scenes and items, and queues
             generation jobs. After a run, it records learnings in <code>memory.md</code> so later
             runs can build on them. The work runs in the background; the activity feed reports
-            progress and errors.
+            progress and errors. It plans scenes and items, but does not automatically assemble a
+            separate Final Cut scene.
           </p>
           <ul>
             <li>Make the project prompt describe the whole video and its intended structure.</li>
@@ -1171,9 +1183,10 @@ QVAC_TTS_USE_GPU=false
             project's audio mixer hook so clip output follows the track fader and mute/solo state.
           </p>
           <p>
-            Audio uploads display waveforms in the timeline. Prompt-driven voice-over uses the
-            configured OpenAI-compatible or local QVAC TTS provider; the prompt is spoken verbatim,
-            so use exact narration text only. TTS does not create music or sound effects.
+            Audio uploads and generated speech display waveforms in the timeline. The Assets panel
+            can generate speech directly onto a scene's audio track, and audio prompt items speak
+            their prompt verbatim; use exact narration text. TTS creates speech, not music or sound
+            effects.
           </p>
         </section>
 
@@ -1188,8 +1201,12 @@ QVAC_TTS_USE_GPU=false
           <ul>
             <li>Render a scene to export one composition.</li>
             <li>
-              Render a project to export the Final Cut, if one exists. Otherwise, project export
-              plays all scenes in position order.
+              Project export plays all scenes in position order; they must share the same frame
+              rate. It does not depend on a separate Final Cut scene.
+            </li>
+            <li>
+              Choose a project export preset: Desktop 2K (2560×1440) or Reels (mobile) 2K
+              (1440×2560). Desktop is the default.
             </li>
             <li>
               Watch render progress in the job activity feed and retrieve the completed output from
@@ -1328,8 +1345,9 @@ QVAC_TTS_USE_GPU=false
             </li>
             <li>
               <strong>Voice-over:</strong>
-              <code>audio_status</code> → if available, <code>generate_audio</code> with the exact
-              words to speak → <code>wait_for_job</code>. The TTS provider creates speech only.
+              <code>tts_status</code> → <code>tts_speak_in_scene</code> to generate speech directly
+              on a scene, or <code>tts_speak</code> followed by <code>tts_attach</code>. The TTS
+              provider creates speech only.
             </li>
             <li>
               <strong>Inspect existing work:</strong>
@@ -1386,10 +1404,9 @@ QVAC_TTS_USE_GPU=false
             </li>
           </ul>
           <p>
-            Production builds can be started directly with
-            <code>pnpm build</code>, then <code>pnpm start</code> for the web app and
-            <code>pnpm worker</code> for the background worker. The system installer provides a
-            combined launcher.
+            <code>pnpm build</code> always creates Next.js standalone output;
+            <code>pnpm start</code> runs its standalone server and <code>pnpm worker</code> runs the
+            background worker. The system installer provides a combined launcher.
           </p>
         </section>
 
@@ -1424,8 +1441,9 @@ QVAC_TTS_USE_GPU=false
                 <tr>
                   <td>Preview works but audio prompt jobs fail.</td>
                   <td>
-                    Configure the OpenAI-compatible TTS base URL, key, model, and voice; audio
-                    generation needs a provider.
+                    Check <code>AUDIO_TTS_PROVIDER</code> and the chosen provider's settings. For
+                    hosted TTS, set its base URL, API key, and model; local QVAC defaults to
+                    Supertonic and downloads its model on first use.
                   </td>
                 </tr>
                 <tr>

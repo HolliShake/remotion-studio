@@ -57,20 +57,18 @@ const port = process.env.PORT ?? '3210';
 const previewPort = process.env.PREVIEW_PORT ?? '3211';
 const host = process.env.REMOTIONSTUDIO_HOST ?? '127.0.0.1';
 const standaloneServer = path.join(appRoot, '.next', 'standalone', 'server.js');
-const tsxBin = path.join(appRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+const workerBundle = path.join(appRoot, 'worker', 'worker.mjs');
 
 if (!existsSync(path.join(appRoot, '.next', 'BUILD_ID'))) {
-  process.stderr.write(
-    'The production build is missing. Reinstall the app or run npm run build in the installation directory.\n',
-  );
+  process.stderr.write('The production build is missing. Re-run the system installer.\n');
   process.exit(1);
 }
 if (!existsSync(standaloneServer)) {
   process.stderr.write('The standalone Next.js server is missing. Re-run the system installer.\n');
   process.exit(1);
 }
-if (!existsSync(tsxBin)) {
-  process.stderr.write('Application dependencies are missing. Re-run the system installer.\n');
+if (!existsSync(workerBundle)) {
+  process.stderr.write('The bundled worker is missing. Re-run the system installer.\n');
   process.exit(1);
 }
 if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
@@ -91,7 +89,7 @@ process.stdout.write(
 );
 
 const children = [
-  spawn(process.execPath, [tsxBin, 'worker/index.ts'], {
+  spawn(process.execPath, [workerBundle], {
     cwd: appRoot,
     env: process.env,
     stdio: 'inherit',
